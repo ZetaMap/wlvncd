@@ -1,0 +1,62 @@
+name: Build
+
+on:
+  push:
+    branches: [ "**" ]
+    tags-ignore: [ "**" ]
+  pull_request:
+
+jobs:
+  build:
+    name: "Build ${{ matrix.format }}"
+    # Only run on PRs if the source branch is on someone else's repo
+    if: ${{ github.event_name != 'pull_request' || github.repository != github.event.pull_request.head.repo.full_name }}
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - format: deb
+            image: ubuntu:24.04
+            prepare: >-
+              apt-get update && apt-get install -y gcc make pkg-config libpango1.0-dev libssl-dev libxkbcommon-dev
+              libpam0g-dev python3 curl
+            install: apt-get install -y ./build/*.deb
+          - format: rpm
+            image: fedora:latest
+            prepare: >-
+              dnf install -y gcc make pkgconf-pkg-config pango-devel openssl-devel libxkbcommon-devel pam-devel
+              libasan libubsan dejavu-sans-fonts python3 curl tar gzip
+            install: dnf install -y ./build/*.rpm
+          - format: archlinux
+            image: archlinux:base-devel
+            prepare: pacman -Syu --noconfirm pango openssl libxkbcommon pam ttf-dejavu python curl
+            install: pacman -U --noconfirm ./build/*.pkg.tar.zst
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6
+
+      - name: Install Dependencies
+        run: |
+          ${{ matrix.prepare }}
+          curl -sSLo /tmp/nfpm.tar.gz https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_Linux_x86_64.tar.gz
+          echo "494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15  /tmp/nfpm.tar.gz" | sha256sum -c
+          tar xzf /tmp/nfpm.tar.gz -C /usr/local/bin nfpm
+
+      - name: Test
+        run: make check
+
+      - name: Build Package
+        run: make ${{ matrix.format }}
+
+      - name: Install Package
+        run: ${{ matrix.install }}
+
+      - name: Upload Artifact to Actions
+        uses: actions/upload-artifact@v7
+        with:
+          path: build/wlvncd[-_]*.*
+          name: ${{ github.event.repository.name }}-${{ matrix.format }}
+          if-no-files-found: error

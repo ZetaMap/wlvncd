@@ -1,0 +1,18 @@
+[Unit]
+Description=Wayland VNC login (%I)
+CollectMode=inactive-or-failed
+
+[Service]
+Environment=GEOM=1920x1080 LOGIN_TIMEOUT=2m
+EnvironmentFile=-/etc/wlvnc/conf
+EnvironmentFile=-/etc/default/locale
+EnvironmentFile=-/etc/locale.conf
+ExecStart=@PREFIX@/libexec/wlvncd
+StateDirectory=wlvnc
+StateDirectoryMode=0700
+# Not logged in at time
+SuccessExitStatus=SIGALRM
+StandardInput=socket
+StandardOutput=journal
+# Inherited by the sessions, and many programs rely on it
+IgnoreSIGPIPE=no

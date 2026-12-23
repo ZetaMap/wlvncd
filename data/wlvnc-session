@@ -1,0 +1,34 @@
+#!/bin/sh
+# Started by wlvncd as the user, in a login shell. Runs the compositor, which runs "wlvnc-session init" once ready.
+dir=$XDG_RUNTIME_DIR/wlvnc
+
+# "layout[:variant]". Rewritten by wlvncd when another layout is selected for a running session.
+readLayout() {
+  [ -s "$dir/layout" ] && IFS=: read -r XKB_DEFAULT_LAYOUT XKB_DEFAULT_VARIANT <"$dir/layout" &&
+    export XKB_DEFAULT_LAYOUT XKB_DEFAULT_VARIANT
+}
+
+if [ "$1" = init ]; then
+  wlr-randr --output HEADLESS-1 --custom-mode "$GEOM"
+  # Restart wayvnc when it exits, so a crash or a new layout doesn't close the applications.
+  # wlr-randr only answers if the compositor is alive, else we would loop forever after a logout.
+  while wlr-randr >/dev/null 2>&1; do
+    rm -f "$dir/vnc" "$dir/ctl" # wayvnc refuses to start if a crash left them
+    readLayout
+    wayvnc -S "$dir/ctl" -u "$dir/vnc"
+    sleep .2
+  done
+  exit
+fi
+
+mkdir -pm700 "$dir"
+export WLR_BACKENDS=headless
+WM="labwc -s '$0 init'"
+selected=$LAYOUT
+[ -r ~/.config/wlvnc ] && . ~/.config/wlvnc
+export GEOM
+LAYOUT=${selected:-$LAYOUT}
+if [ "$LAYOUT" ]; then echo "$LAYOUT" >"$dir/layout"; else rm -f "$dir/layout"; fi
+readLayout
+# Private D-Bus, to not open applications in another session of the same user
+eval "exec dbus-run-session -- $WM"

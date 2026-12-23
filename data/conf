@@ -1,0 +1,39 @@
+# Applied to new connections, no restart needed. "none" or "off" disables an option.
+# With several values, the first is the default and a button is added to the login screen.
+
+GEOM=1920x1080
+
+# Accounts to list: names, and/or "auto" for local ones and those who already logged in.
+# Anyone able to connect will see them, even without logging in.
+USERS=none
+#USERS="auto alice bob"
+
+# Keyboard layouts (F1), as layout[:variant]. Replaces the one of ~/.config/wlvnc.
+LAYOUTS=none
+#LAYOUTS="fr us fr:bepo"
+
+# Languages (F2) of the login screen and new sessions. Must be installed on the system.
+LANGS=none
+#LANGS="fr_FR en_US de_DE"
+
+# Themes (F3): dark, light, or 9 hex colors separated by commas, in this order:
+# background,panel,field,text,dim,accent,warning,selected,track
+THEMES="dark light"
+
+# Durations are in s, m, h or d. Those of sessions are read at the login, and can have exceptions for users and groups,
+# as in LOGOUT="login guest:close @students:close". The last one that matches is used.
+
+# Time to log in before being disconnected. Also applies when the login screen comes back after a session.
+LOGIN_TIMEOUT=2m
+
+# What to do with the client after a logout: "login" shows the login screen again, "close" ends the connection.
+LOGOUT=login
+
+# Leave the session after some time without keyboard or mouse. It stays open, and LOGOUT tells what the client sees.
+IDLE_TIMEOUT=off
+#IDLE_TIMEOUT="30m @teachers:2h"
+
+# Close the session and its applications after some time without any client. "0" does it as soon as the last one leaves.
+# Sessions that are already open keep the value they were started with.
+DISCONNECTED_TIMEOUT=off
+#DISCONNECTED_TIMEOUT="12h @teachers:off bob:3d"

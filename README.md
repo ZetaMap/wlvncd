@@ -1,0 +1,133 @@
+# wlvncd
+
+A login screen for headless Wayland machines, over VNC. Like RDP on Windows: you connect, you log in, and your desktop appears **in the same connection**. After a logout, the login screen comes back, still without reconnecting.
+
+![Login screen](docs/login.png)
+
+Made for shared machines accessed remotely, like computer labs: one port for everyone, one session per user, and accounts from anything supported by PAM (local, LDAP, Active Directory, Kerberos, one-time codes...).
+
+**Before trying it**: sessions run with [labwc](https://github.com/labwc/labwc) or [sway](https://github.com/swaywm/sway). GNOME and KDE are not possible, because [wayvnc](https://github.com/any1/wayvnc) only supports wlroots compositors.
+
+## How it works
+
+```
+             one connection, kept until the client leaves
+ VNC client <============================================> frontend ----> login screen
+ (TigerVNC, noVNC)                                     (unprivileged) \-> wayvnc of the user's session
+                                                              |
+                                                       manager (root): PAM, sessions
+```
+
+- A Wayland session cannot be moved to another compositor, but the VNC socket doesn't belong to Wayland. So the frontend keeps it, and only changes what is behind.
+- Compression streams live as long as a VNC connection. When a session ends, the frontend completes the current image and asks the client to reset them, so the next session can start with new ones.
+- Sessions are opened with logind and survive to the client. Connect again to find your applications as you left them, or from two clients at the same time to share the screen.
+- If wayvnc crashes, it's restarted and the client doesn't notice it.
+
+## Install
+
+Tested on Ubuntu 24.04 and 26.04, with wayvnc 0.7, 0.9 and 0.11-dev. There are packages for Debian and Ubuntu, Fedora, and Arch, but nobody tried the last two on a real system yet:
+
+```sh
+sudo apt install ./wlvncd_*.deb
+sudo dnf install ./wlvncd-*.rpm
+sudo pacman -U wlvncd-*.pkg.tar.zst
+```
+
+Then open the port 5900. The first start creates a self-signed certificate for the name of the machine:
+
+```sh
+sudo systemctl enable --now wlvncd.socket
+```
+
+<details>
+<summary>From the sources</summary>
+
+```sh
+sudo apt install gcc make pkg-config libpango1.0-dev libssl-dev libxkbcommon-dev libpam0g-dev \
+                 labwc wayvnc wlr-randr dbus foot
+make
+sudo make install
+sudo systemd-sysusers
+sudo systemctl daemon-reload
+```
+
+`make deb`, `make rpm` and `make archlinux` build the packages with [nfpm](https://nfpm.goreleaser.com). A package must be built on its distribution, or an older one.
+</details>
+
+Then connect with TigerVNC, after copying `/etc/wlvnc/cert.pem` from the server:
+
+```sh
+vncviewer -SecurityTypes X509None -X509CA cert.pem server-name
+```
+
+`X509None` means that VNC itself has no password: the connection is encrypted, and the password is typed in the login screen. To use your own certificate, replace `cert.pem` and `key.pem` in `/etc/wlvnc`.
+
+### In a browser
+
+[noVNC](https://github.com/novnc/noVNC) works, with websockify on the same machine and an HTTPS reverse proxy in front of it:
+
+```sh
+websockify --web /usr/share/novnc 127.0.0.1:6080 127.0.0.1:5900
+```
+
+Connections from the machine itself don't need encryption, so an SSH tunnel also works with any client: `ssh -L 5900:127.0.0.1:5900 server-name`.
+
+## Configuration
+
+`/etc/wlvnc/conf`, applied to new connections. Everything can be disabled with `none` or `off`.
+
+| Name | Example | |
+|---|---|---|
+| `GEOM` | `1920x1080` | Screen size |
+| `USERS` | `"auto alice"` | Accounts to list: names, and/or `auto` for local ones and those who already logged in. Other names can still be typed |
+| `LAYOUTS` | `"fr us fr:bepo"` | Keyboard layouts to choose from (F1) |
+| `LANGS` | `"fr_FR en_US"` | Languages to choose from (F2) |
+| `THEMES` | `"dark light"` | Themes to choose from (F3), can be custom colors |
+| `LOGIN_TIMEOUT` | `2m` | Time to log in, also when the login screen comes back after a session |
+| `LOGOUT` | `login`, `close` | Show the login screen again after a logout, or end the connection |
+| `IDLE_TIMEOUT` | `30m` | Leave the session after some time without keyboard or mouse. It stays open |
+| `DISCONNECTED_TIMEOUT` | `12h` | Close the session and its applications after some time without any client. `0` to do it at once |
+
+Durations are in `s`, `m`, `h` or `d`. The last three can have exceptions for users and groups, and the last one that matches is used. For a computer lab, where a session left open on a machine is closed after half a day, except for teachers:
+
+```sh
+IDLE_TIMEOUT="30m @teachers:2h"
+DISCONNECTED_TIMEOUT="12h @teachers:off"
+```
+
+By default, sessions are never left or closed by themselves. `DISCONNECTED_TIMEOUT` only applies to sessions started after changing it. When one is closed, unsaved work is lost, as with a logout. Programs started in the background can survive to it, set `KillUserProcesses=yes` in `/etc/systemd/logind.conf` to avoid that.
+
+Users can have a `~/.config/wlvnc`, which is a shell script:
+
+```sh
+WM="sway"            # Must run "wlvnc-session init" once started, by default: labwc -s '... init'
+GEOM=1280x720
+LAYOUT=fr:bepo       # Only if LAYOUTS is disabled
+```
+
+With sway, add `exec /usr/libexec/wlvnc-session init` to its configuration, or `/usr/local/libexec` if installed from the sources.
+
+PAM rules are in `/etc/pam.d/wlvnc`. By default, they are the ones of a console login, without system accounts like root.
+
+## Security
+
+- What talks to the network runs as `wlvnc`, a user without any rights. The root part only talks to it with fixed-size messages.
+- Without encryption, connections are only accepted from the machine itself.
+- By default, a login must be done in two minutes. The connection is closed after three failures. To block addresses, use fail2ban or `pam_faillock`. Behind a proxy, all clients have the address of the proxy.
+- There can be 256 clients at the same time, see `MaxConnections` in `wlvncd.socket`.
+- As with any login screen without a reserved key like Ctrl+Alt+Del, a user can leave a fake one in fullscreen on a client that others will use. Close the client between users, `LOGOUT=close` helps for that.
+
+## Limits
+
+- No sound and no file transfer: VNC has none of them. The clipboard is limited to 1 MB.
+- With a client that supports ZRLE but not Tight, the connection is closed at logout, because this compression cannot be reset. TigerVNC and noVNC are not concerned.
+- A client that disappears without closing its connection is only noticed after two minutes, or about a quarter of an hour if it was receiving an image.
+- Not tested with SELinux.
+
+## Tests
+
+`make check` tests the network part with fake clients, sessions and accounts. No root needed. `FUZZ=5000 make check` to insist.
+
+## License
+
+[GPLv3](LICENSE)

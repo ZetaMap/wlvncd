@@ -1,0 +1,18 @@
+[Socket]
+# Self-signed, only if there is none
+ExecStartPre=/bin/sh -c '[ -e /etc/wlvnc/cert.pem ] || openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+  -nodes -days 3650 -subj /CN=%H -addext subjectAltName=DNS:%H,DNS:localhost \
+  -keyout /etc/wlvnc/key.pem -out /etc/wlvnc/cert.pem'
+ListenStream=5900
+Accept=yes
+NoDelay=yes
+KeepAlive=yes
+# Notice a client that disappeared after two minutes, instead of two hours
+KeepAliveTimeSec=60
+KeepAliveIntervalSec=15
+KeepAliveProbes=4
+# There is no limit per address, because everyone can come from the same gateway
+MaxConnections=256
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,41 @@
+# Packages for all distributions, built by "make deb", "make rpm" or "make archlinux"
+name: wlvncd
+version: ${VERSION}
+arch: ${ARCH}
+section: net
+maintainer: wlvncd <wlvncd@localhost> # TODO
+description: |
+  Login screen for headless Wayland sessions over VNC
+  Connect with a VNC client, log in with any account known by PAM, and the desktop
+  appears in the same connection.
+license: GPL-3.0-only
+rpm:
+  compression: zstd
+
+contents:
+  - {src: build/wlvncd, dst: /usr/libexec/wlvncd}
+  - {src: data/wlvnc-session, dst: /usr/libexec/wlvnc-session, file_info: {mode: 0755}}
+  - {src: data/wlvncd.socket, dst: /usr/lib/systemd/system/wlvncd.socket}
+  - {src: build/wlvncd@.service, dst: /usr/lib/systemd/system/wlvncd@.service}
+  - {src: data/wlvncd.sysusers, dst: /usr/lib/sysusers.d/wlvncd.conf}
+  - {src: data/wlvnc.pam, dst: /etc/pam.d/wlvnc, type: config|noreplace}
+  - {src: data/conf, dst: /etc/wlvnc/conf, type: config|noreplace}
+  - {src: README.md, dst: /usr/share/doc/wlvncd/README.md}
+  - {src: LICENSE, dst: /usr/share/doc/wlvncd/copyright}
+
+scripts:
+  postinstall: data/postinstall.sh
+  preremove: data/preremove.sh
+
+overrides:
+  deb:
+    depends: [libc6 (>= 2.38), libpam0g, libpam-systemd, libpangocairo-1.0-0, libssl3t64, libxkbcommon0, openssl, dbus,
+              labwc, wayvnc, wlr-randr]
+    recommends: [foot]
+  rpm:
+    depends: ["libpam.so.0()(64bit)", "libpangocairo-1.0.so.0()(64bit)", "libssl.so.3()(64bit)",
+              "libxkbcommon.so.0()(64bit)", systemd-pam, /usr/bin/openssl, /usr/bin/dbus-run-session, labwc,
+              wayvnc, wlr-randr]
+    recommends: [foot]
+  archlinux:
+    depends: [pam, systemd, pango, openssl, libxkbcommon, ttf-font, dbus, labwc, wayvnc, wlr-randr]
