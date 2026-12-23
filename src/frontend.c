@@ -22,6 +22,13 @@
 enum { RED_SHIFT = 16, GREEN_SHIFT = 8, BLUE_SHIFT = 0 };
 enum { SEC_VENCRYPT = 19 };
 
+#ifdef rfbQemuEvent
+#define HAS_LIBVNC_0914 1
+#else // Ubuntu 22.04, Debian 11 and RHEL 9: no physical keys, no UTF-8 in clipboards and no change of size
+#define SendExtendedKeyEvent(session, key, code, isDown) FALSE
+#define SendExtDesktopSize(session, width, height) FALSE
+#endif
+
 /** Exported by LibVNCServer but not in its headers, because it only uses it for WebSockets. */
 int rfbssl_init(rfbClientPtr client);
 
@@ -110,6 +117,7 @@ static int onResize(int width, int height, int count, struct rfbExtDesktopScreen
                                                                  rfbExtDesktopSize_ResizeProhibited;
 }
 
+#ifdef HAS_LIBVNC_0914
 /** Physical keys, so the layout is the one of the session and not the one of the client. */
 static rfbBool enableKeyCodes(rfbClientPtr client, void **data, int encoding) {
   static const uint8_t update[] = {rfbFramebufferUpdate, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xfe, 0xfe};
@@ -122,6 +130,7 @@ static rfbBool onKeyCode(rfbClientPtr client, void *data, const rfbClientToServe
   handleKey(ntohs(event.down), ntohl(event.keysym), ntohl(event.keycode));
   return TRUE;
 }
+#endif
 
 static void onGone(rfbClientPtr client) { exit(0); }
 
@@ -151,16 +160,19 @@ void initServer(void) {
   screen->desktopName = name;
   screen->kbdAddEvent = onKey;
   screen->ptrAddEvent = onPointer;
-  screen->setXCutText = screen->setXCutTextUTF8 = onClipboard;
+  screen->setXCutText = onClipboard;
   screen->setDesktopSizeHook = onResize;
   setSize(width, height);
 
+  static rfbSecurityHandler veNCrypt = {SEC_VENCRYPT, useVeNCrypt, NULL};
+  rfbRegisterSecurityHandler(&veNCrypt);
+#ifdef HAS_LIBVNC_0914
+  screen->setXCutTextUTF8 = onClipboard;
   static int encodings[] = {rfbEncodingQemuExtendedKeyEvent, 0};
   static rfbProtocolExtension keyCodes = {.pseudoEncodings = encodings, .enablePseudoEncoding = enableKeyCodes,
                                           .handleMessage = onKeyCode};
-  static rfbSecurityHandler veNCrypt = {SEC_VENCRYPT, useVeNCrypt, NULL};
   rfbRegisterProtocolExtension(&keyCodes);
-  rfbRegisterSecurityHandler(&veNCrypt);
+#endif
 }
 
 // end region
@@ -178,10 +190,12 @@ static void onUpdate(rfbClient *session, int x, int y, int width, int height) {
 
 static void onText(rfbClient *session, const char *text, int length) {
   g_autofree char *utf8 = toUTF8(text, length);
+#ifdef HAS_LIBVNC_0914
   if (client->enableExtendedClipboard) {
     rfbSendServerCutTextUTF8(screen, utf8, strlen(utf8), NULL, 0); // Its fallback has the wrong length
     return;
   }
+#endif
   g_autofree char *latin1 = toLatin1(utf8);
   rfbSendServerCutText(screen, latin1, strlen(latin1));
 }

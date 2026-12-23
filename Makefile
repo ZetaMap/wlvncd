@@ -1,6 +1,6 @@
 PREFIX ?= /usr/local
 CFLAGS ?= -O2 -g
-VERSION ?= 0.2.0
+VERSION ?= 0.3.0
 ARCH ?= $(patsubst aarch64,arm64,$(patsubst x86_64,amd64,$(shell uname -m)))
 
 LIBS := pangocairo libvncserver libvncclient xkbcommon
@@ -33,7 +33,7 @@ install: all
 # Need https://nfpm.goreleaser.com, and to be run on the target distribution as the program is built for its libraries
 deb rpm archlinux:
 	$(MAKE) -B all PREFIX=/usr LDFLAGS=-s
-	VERSION=$(VERSION) ARCH=$(ARCH) nfpm package -p $@ -t build
+	VERSION=$(VERSION) ARCH=$(ARCH) LIBC=$(lastword $(shell getconf GNU_LIBC_VERSION)) nfpm package -p $@ -t build
 
 # The frontend alone, with sanitizers. Python plays the client, the manager and wayvnc, so neither root nor systemd is
 # needed.

@@ -6,7 +6,7 @@ A login screen for headless Linux machines, over VNC, with Wayland and X11 deskt
 
 Made for shared machines accessed remotely, like computer labs: one port for everyone, one session per user, and accounts from anything supported by PAM (local, LDAP, Active Directory, Kerberos, one-time codes...).
 
-It uses the desktop and the VNC server that are already installed, see [Desktops](#desktops). For now, this excludes GNOME and KDE on Wayland.
+It uses the desktop and the VNC server that are already installed, see [Desktops](#desktops). GNOME and KDE need their X11 session for now.
 
 ## How it works
 
@@ -25,7 +25,7 @@ It uses the desktop and the VNC server that are already installed, see [Desktops
 
 ## Install
 
-Tested on Ubuntu 24.04 and 26.04, with wayvnc 0.7 and 0.9. There are packages for Debian and Ubuntu, Fedora, and Arch, but nobody tried the last two on a real system yet:
+Tested on Ubuntu 24.04 and 26.04. Older distributions only need LibVNCServer 0.9.13 and TigerVNC, but were not tested. There are packages for Debian and Ubuntu, Fedora, and Arch, but nobody tried the last two on a real system yet:
 
 ```sh
 sudo apt install ./wlvncd_*.deb
@@ -75,7 +75,7 @@ There are many of them, so none is installed with wlvncd. It looks for what is t
 | Desktop | VNC server | |
 |---|---|---|
 | labwc, sway | [wayvnc](https://github.com/any1/wayvnc), and wlr-randr for the screen size | Used first if installed |
-| XFCE | Xvnc, from [TigerVNC](https://tigervnc.org) | Runs on X11 |
+| XFCE, MATE, Cinnamon, KDE before 6.8, and GNOME before 49 | Xvnc, from [TigerVNC](https://tigervnc.org) | On X11. The most compatible, also with old distributions |
 | XFCE 4.20 on Wayland | wayvnc, wlr-randr and labwc | With `SESSION=xfce-wayland` |
 | Others on X11 | Xvnc | Should work, not tested |
 
@@ -86,7 +86,7 @@ sudo apt install labwc wayvnc wlr-randr foot
 sudo apt install xfce4 tigervnc-standalone-server
 ```
 
-`SESSION` selects a desktop when there are several. It's the name of a file in `/usr/share/wayland-sessions` or `/usr/share/xsessions`, as for other login managers, or the command of a wlroots compositor.
+`SESSION` selects a desktop when there are several. It's the name of a file in `/usr/share/xsessions` or `/usr/share/wayland-sessions`, as for other login managers, or the command of a wlroots compositor. If a desktop has both, X11 is used when Xvnc is installed.
 
 `VNC` replaces wayvnc by another server for Wayland, as long as it can listen on a unix socket without password. Tested with the `w0vncserver` of TigerVNC 1.16.
 
@@ -139,7 +139,7 @@ PAM rules are in `/etc/pam.d/wlvnc`. By default, they are the ones of a console 
 
 ## Limits
 
-- No sound and no file transfer: VNC has none of them. Characters outside of Latin-1, like €, cannot be pasted from noVNC, and need LibVNCServer 0.9.15 to be pasted in X11 desktops.
+- No sound and no file transfer: VNC has none of them. Characters outside of Latin-1, like €, cannot be pasted from noVNC, and need LibVNCServer 0.9.15 to be pasted in X11 desktops. Before 0.9.14, the keyboard layout is the one of the client and its window cannot change the screen size.
 - A client that disappears without closing its connection is only noticed after two minutes, or about a quarter of an hour if it was receiving an image.
 - Not tested with SELinux.
 

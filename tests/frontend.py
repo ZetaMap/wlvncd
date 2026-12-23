@@ -31,6 +31,7 @@ class Client:
   def __init__(self, sock):
     self.socket, self.lock, self.changed = sock, threading.Lock(), threading.Condition()
     self.error = self.clipboard = None
+    self.hasKeyCodes = False # Not before LibVNCServer 0.9.14
     receive(sock, 12)
     sock.sendall(b"RFB 003.008\n")
     assert 1 in receive(sock, receive(sock, 1)[0])
@@ -64,6 +65,7 @@ class Client:
 
   def readRect(self):
     x, y, width, height, encoding = struct.unpack(">HHHHi", receive(self.socket, 12))
+    self.hasKeyCodes |= encoding == KEY_CODES
     if encoding == DESKTOP_SIZE: self.width, self.height, self.image = width, height, bytearray(width * height * 4)
     else: assert encoding in (RAW, KEY_CODES), "invalid encoding %d" % encoding
     if encoding != RAW: return
@@ -327,8 +329,10 @@ class FrontendTest(unittest.TestCase):
     # Announces the support of physical keys
     session.socket.sendall(struct.pack(">BxHHHHHi", 0, 1, 0, 0, 0, 0, KEY_CODES) + session.image(b"abc"))
     f.client.waitColor(b"abc")
-    for message in (struct.pack(">BBHH", 5, 1, 10, 20), struct.pack(">BxxxI", 6, 4) + b"text",
-                    struct.pack(">BBHII", 255, 0, 1, 97, 30), struct.pack(">BBxxI", 4, 0, 0xe9)):
+    messages = [struct.pack(">BBHH", 5, 1, 10, 20), struct.pack(">BxxxI", 6, 4) + b"text",
+                struct.pack(">BBxxI", 4, 0, 0xe9)]
+    if f.client.hasKeyCodes: messages.append(struct.pack(">BBHII", 255, 0, 1, 97, 30))
+    for message in messages:
       f.client.send(message)
       self.assertEqual(session.input(), message)
     f.client.send(struct.pack(">BxxxI", 6, 2) + "é!".encode("latin1"))
@@ -338,6 +342,7 @@ class FrontendTest(unittest.TestCase):
       f.client.waitFor(lambda: f.client.clipboard == b"\xe9!")
       f.client.clipboard = None
 
+    if not f.client.hasKeyCodes: return
     # With a newer extension, made for UTF-8
     f.client.send(setEncodings(RAW, CLIPBOARD))
     f.client.waitFor(lambda: f.client.clipboard)

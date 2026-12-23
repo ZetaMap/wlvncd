@@ -3,7 +3,7 @@
 
 GEOM=1920x1080
 
-# Desktop to run: the name of a file in /usr/share/wayland-sessions or /usr/share/xsessions, without the extension.
+# Desktop to run: the name of a file in /usr/share/xsessions or /usr/share/wayland-sessions, without the extension.
 # By default labwc or sway if wayvnc is installed, else the first X11 one if Xvnc (TigerVNC) is installed.
 # Users can also set it, and VNC, in ~/.config/wlvnc.
 #SESSION=xfce

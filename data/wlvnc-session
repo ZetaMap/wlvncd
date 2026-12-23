@@ -24,15 +24,20 @@ findDesktop() {
 }
 
 findAnyDesktop() {
-  if [ "$VNC" ] && [ "$SESSION" ]; then
-    findDesktop wayland-sessions "$SESSION" && return
-  elif [ "$VNC" ]; then
-    findDesktop wayland-sessions labwc && return
-    findDesktop wayland-sessions sway && return
+  if [ -z "$SESSION" ]; then
+    if [ "$VNC" ]; then
+      findDesktop wayland-sessions labwc && return
+      findDesktop wayland-sessions sway && return
+    fi
+    has Xvnc && findDesktop xsessions '*'
+    return
   fi
-  has Xvnc && findDesktop xsessions "${SESSION:-*}" && return
+  # Many desktops have both. X11 first, because Xvnc works with all of them.
+  has Xvnc && findDesktop xsessions "$SESSION" && return
+  [ "$VNC" ] || return
+  findDesktop wayland-sessions "$SESSION" && return
   # Not a name, so the command of a compositor
-  [ "$VNC" ] && has "${SESSION%% *}" && desktop=$SESSION kind=wayland-sessions
+  has "${SESSION%% *}" && desktop=$SESSION kind=wayland-sessions
 }
 
 # Xvnc is both the display and the VNC server

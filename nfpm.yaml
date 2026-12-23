@@ -30,7 +30,7 @@ scripts:
 # No desktop nor VNC server is required, as there are many of them. See "Desktops" in the README.
 overrides:
   deb:
-    depends: [libc6 (>= 2.38), libpam0g, libpam-systemd, libpangocairo-1.0-0, libvncserver1,
+    depends: ["libc6 (>= ${LIBC})", libpam0g, libpam-systemd, libpangocairo-1.0-0, libvncserver1,
               libvncclient1, libxkbcommon0, openssl, dbus]
     suggests: [wayvnc, labwc, wlr-randr, foot, tigervnc-standalone-server]
   rpm:

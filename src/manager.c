@@ -332,7 +332,8 @@ static pid_t startSession(void) {
   close(channel);
   channel = -1;
   setsid();
-  pam_putenv(pam, "XDG_SESSION_TYPE=wayland");
+  // Not known yet. The session sets the real one in its environment, that desktops then use instead of this one.
+  pam_putenv(pam, "XDG_SESSION_TYPE=tty");
   pam_putenv(pam, "XDG_SESSION_CLASS=user");
   if (pam_setcred(pam, PAM_ESTABLISH_CRED) || pam_open_session(pam, 0)) _exit(1);
 
