@@ -1,0 +1,5 @@
+auth     include  login
+account  required pam_succeed_if.so uid >= 1000 quiet
+account  include  login
+password include  login
+session  include  login

@@ -1,0 +1,9 @@
+# Minimal compositor for the greeter: one window without borders, using the whole screen.
+# No keybinding is defined, so there is no way to start something else.
+default_border none
+
+# Without a GPU, GTK is much faster and lighter with its cairo renderer
+exec "GSK_RENDERER=cairo regreet; swaymsg exit"
+# Real SDDM greeter with the theme of the system. The argument is the desktop used if none is selectable.
+#exec "/usr/local/libexec/sddm-bridge labwc; swaymsg exit"
+#exec "foot tuigreet --cmd labwc --asterisks; swaymsg exit"

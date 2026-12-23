@@ -128,6 +128,8 @@ PAM rules are in `/etc/pam.d/wlvnc`. By default, they are the ones of a console 
 
 `make check` tests the network part with fake clients, sessions and accounts. No root needed. `FUZZ=5000 make check` to insist.
 
+[`contrib/greetd`](contrib/greetd) is an experiment to use the real greeters of greetd and SDDM instead of the integrated one.
+
 ## License
 
 [GPLv3](LICENSE)

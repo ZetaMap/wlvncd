@@ -1,0 +1,10 @@
+[Socket]
+ListenStream=5900
+Accept=yes
+NoDelay=yes
+KeepAlive=yes
+MaxConnections=64
+MaxConnectionsPerSource=8
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Runs the real SDDM greeter, with the theme of the system, for any daemon using the greetd protocol.
+
+SDDM's greeter only knows its own daemon, so take its place: listen on a local socket, and translate the messages.
+They are serialized by Qt: big endian integers, and UTF-16 strings prefixed by their size in bytes.
+
+Usage: sddm-bridge [default session] [theme directory]
+"""
+import configparser, glob, json, os, socket, struct, subprocess, sys
+
+THEMES = "/usr/share/sddm/themes"
+CONNECT, LOGIN = 0, 1                                            # From the greeter
+HOST_NAME, CAPABILITIES, SUCCEEDED, FAILED, INFORMATION = range(5)  # To the greeter
+
+
+def read(source, size):
+  data = source.recv(size, socket.MSG_WAITALL) if size else b""
+  if len(data) != size: sys.exit() # Closed
+  return data
+
+def readInt(source): return struct.unpack(">I", read(source, 4))[0]
+
+def readString(source):
+  size = readInt(source)
+  return "" if size == 0xffffffff else read(source, size).decode("utf-16-be") # Null string
+
+def writeString(text):
+  data = text.encode("utf-16-be")
+  return struct.pack(">I", len(data)) + data
+
+
+def request(greetd, **message):
+  data = json.dumps(message).encode()
+  greetd.sendall(struct.pack("=I", len(data)) + data)
+  return json.loads(read(greetd, *struct.unpack("=I", read(greetd, 4))))
+
+def authenticate(greetd, user, password, inform):
+  """SDDM only gives one password, so it answers to the first question. The others cannot be asked."""
+  answers = [password]
+  reply = request(greetd, type="create_session", username=user)
+  while reply["type"] == "auth_message":
+    isQuestion = reply["auth_message_type"] in ("secret", "visible")
+    if not isQuestion: inform(reply["auth_message"])
+    elif not answers: break
+    reply = request(greetd, type="post_auth_message_response", response=answers.pop() if isQuestion else None)
+  if reply["type"] == "success": return True
+  request(greetd, type="cancel_session")
+  return False
+
+def sessionCommand(path, default):
+  """SDDM hides Wayland sessions when there is no graphics card, and those for X11 cannot work here."""
+  if "/wayland-sessions/" not in path: return default
+  desktop = configparser.ConfigParser(interpolation=None, strict=False)
+  desktop.read(path)
+  return desktop.get("Desktop Entry", "Exec", fallback=default)
+
+def currentTheme():
+  """Same files and same order as SDDM: the last one wins."""
+  files = sorted(glob.glob("/usr/lib/sddm/sddm.conf.d/*")) + sorted(glob.glob("/etc/sddm.conf.d/*")) + ["/etc/sddm.conf"]
+  config = configparser.ConfigParser(interpolation=None, strict=False)
+  config.read(files)
+  return os.path.join(THEMES, config.get("Theme", "Current", fallback="") or "breeze")
+
+
+def main():
+  greetd = socket.socket(socket.AF_UNIX)
+  greetd.connect(os.environ["GREETD_SOCK"])
+  path = os.path.join(os.environ["XDG_RUNTIME_DIR"], "sddm")
+  server = socket.socket(socket.AF_UNIX)
+  if os.path.exists(path): os.unlink(path) # From the previous login of this client
+  server.bind(path)
+  server.listen(1)
+  default = sys.argv[1] if len(sys.argv) > 1 else "labwc"
+  theme = sys.argv[2] if len(sys.argv) > 2 else currentTheme()
+  greeter = subprocess.Popen(["sddm-greeter", "--socket", path, "--theme", theme],
+                             env=os.environ | {"QT_QPA_PLATFORM": "wayland", "QT_QUICK_BACKEND": "software"})
+  client, _ = server.accept()
+  send = lambda message, data=b"": client.sendall(struct.pack(">I", message) + data)
+
+  while True:
+    message = readInt(client)
+    if message == CONNECT:
+      send(CAPABILITIES, struct.pack(">I", 0)) # Hides the power buttons, this is not for remote users
+      send(HOST_NAME, writeString(socket.gethostname()))
+    elif message == LOGIN:
+      user, password = readString(client), readString(client)
+      readInt(client) # Session type, already in the path
+      session = readString(client)
+      if authenticate(greetd, user, password, lambda text: send(INFORMATION, writeString(text))):
+        send(SUCCEEDED)
+        request(greetd, type="start_session", cmd=[sessionCommand(session, default)], env=[])
+        greeter.terminate()
+        return
+      send(FAILED)
+
+main()

@@ -1,0 +1,10 @@
+# Applied to new connections, no restart needed.
+
+# Size of the screen at connection. The one of the client is kept when switching between the greeter and sessions.
+GEOM=1920x1080
+
+# Any greeter made for greetd, in any compositor supported by wayvnc
+GREETER="sway -c /etc/wlvnc/greeter.sway"
+
+# Must be able to attach to a compositor by file descriptor: 0.11 or newer
+WAYVNC=wayvnc

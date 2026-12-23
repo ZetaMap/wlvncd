@@ -1,0 +1,16 @@
+[Unit]
+Description=Wayland VNC login (%I)
+CollectMode=inactive-or-failed
+
+[Service]
+Environment=GEOM=1920x1080 "GREETER=sway -c /etc/wlvnc/greeter.sway"
+EnvironmentFile=-/etc/wlvnc/conf
+EnvironmentFile=-/etc/default/locale
+EnvironmentFile=-/etc/locale.conf
+ExecStart=/usr/local/libexec/wlvncd
+StateDirectory=wlvnc
+StateDirectoryMode=0700
+StandardInput=socket
+StandardOutput=journal
+# Inherited by the sessions, and many programs rely on it
+IgnoreSIGPIPE=no

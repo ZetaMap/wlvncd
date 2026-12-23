@@ -1,0 +1,3 @@
+d /run/wlvnc 0755 wlvnc wlvnc
+d /var/lib/regreet 0755 wlvnc wlvnc
+d /var/log/regreet 0755 wlvnc wlvnc
