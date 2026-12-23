@@ -1,5 +1,4 @@
 #define _GNU_SOURCE
-#include <dirent.h>
 #include <fcntl.h>
 #include <grp.h>
 #include <limits.h>
@@ -11,7 +10,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
-#include <sys/param.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -68,18 +66,15 @@ static void readSaved(uid_t id, char layout[32], char language[32]) {
 }
 
 static void sendUser(const struct passwd *user) {
-  static uid_t sent[MAX_LISTED];
-  static int count;
-  if (!user || count == MAX_LISTED) return;
-  for (int i=0; i<count; i++) {
-    if (sent[i] == user->pw_uid) return;
-  }
-  sent[count++] = user->pw_uid;
+  static GHashTable *sent;
+  if (!sent) sent = g_hash_table_new(NULL, NULL);
+  if (!user || g_hash_table_size(sent) == MAX_LISTED) return;
+  if (!g_hash_table_add(sent, GUINT_TO_POINTER(user->pw_uid))) return;
 
   struct message message = {.type = MSG_USER, .value = user->pw_uid};
   int length = strcspn(user->pw_gecos, ","); // Other fields are the office, phone, etc.
-  snprintf(message.name, sizeof message.name, "%s", user->pw_name);
-  snprintf(message.text, sizeof message.text, "%.*s", MIN(length, 95), user->pw_gecos);
+  g_strlcpy(message.name, user->pw_name, sizeof message.name);
+  g_strlcpy(message.text, user->pw_gecos, MIN(length, 95) + 1);
   // Users can edit their full name with chfn, so don't trust it
   if (!length || !g_utf8_validate(message.text, -1, NULL)) strcpy(message.text, message.name);
   readSaved(user->pw_uid, message.layout, message.language);
@@ -87,10 +82,10 @@ static void sendUser(const struct passwd *user) {
 }
 
 static void sendUsers(void) {
-  char *names = setting("USERS") ? strdup(setting("USERS")) : NULL;
-  for (char *name = names ? strtok(names, " ,") : NULL; name; name = strtok(NULL, " ,")) {
-    if (strcmp(name, "auto")) {
-      sendUser(getpwnam(name));
+  g_auto(GStrv) names = g_strsplit_set(setting("USERS") ?: "", " ,", -1);
+  for (char **name = names; *name; name++) {
+    if (strcmp(*name, "auto")) {
+      if (**name) sendUser(getpwnam(*name));
       continue;
     }
 
@@ -99,14 +94,11 @@ static void sendUsers(void) {
       if (isHuman(user)) sendUser(user);
     }
     // Directories like LDAP or AD are usually not enumerable, so also list those who already came
-    DIR *dir = opendir(STATE_DIR);
-    if (!dir) continue;
-    for (struct dirent *file; (file = readdir(dir));) {
-      if (*file->d_name != '.') sendUser(getpwuid(strtoul(file->d_name, NULL, 10)));
+    g_autoptr(GDir) dir = g_dir_open(STATE_DIR, 0, NULL);
+    for (const char *file; dir && (file = g_dir_read_name(dir));) {
+      if (*file != '.') sendUser(getpwuid(strtoul(file, NULL, 10)));
     }
-    closedir(dir);
   }
-  free(names);
   sendMessage(channel, &(struct message){.type = MSG_READY}, -1);
 }
 
@@ -123,18 +115,15 @@ static bool isMember(const struct passwd *user, const char *name) {
 
 /** Reads a setting that accepts exceptions, as "value user:value @group:value". The last one that matches wins. */
 static void userSetting(const struct passwd *user, const char *name, char value[16]) {
-  char item[160];
+  g_auto(GStrv) list = settingList(name);
   *value = 0;
-  for (const char *list = setting(name); list && *list; list += strspn(list, " ")) {
-    int size = strcspn(list, " ");
-    snprintf(item, sizeof item, "%.*s", size, list);
-    list += size;
-    char *exception = strrchr(item, ':');
+  for (char **item = list; *item; item++) {
+    char *exception = strrchr(*item, ':');
     if (exception) {
       *exception++ = 0;
-      if (*item == '@' ? !isMember(user, item + 1) : strcmp(item, user->pw_name)) continue;
+      if (**item == '@' ? !isMember(user, *item + 1) : strcmp(*item, user->pw_name)) continue;
     }
-    snprintf(value, 16, "%.15s", exception ? exception : item);
+    g_strlcpy(value, exception ?: *item, 16);
   }
 }
 
@@ -152,8 +141,8 @@ static char *ask(const char *label, bool visible) {
   struct message message = {.type = MSG_ASK, .value = visible};
   const char *user = NULL;
   pam_get_item(pam, PAM_USER, (const void**)&user);
-  snprintf(message.name, sizeof message.name, "%s", user ? user : "");
-  snprintf(message.text, sizeof message.text, "%s", label);
+  g_strlcpy(message.name, user ?: "", sizeof message.name);
+  g_strlcpy(message.text, label, sizeof message.text);
   sendMessage(channel, &message, -1);
 
   if (!receiveMessage(channel, &message, NULL)) _exit(0);
@@ -184,7 +173,7 @@ static int converse(int count, const struct pam_message **messages, struct pam_r
     }
     if (channel < 0 || cancelled) continue;
     struct message message = {.type = MSG_SAY};
-    snprintf(message.text, sizeof message.text, "%s", messages[i]->msg);
+    g_strlcpy(message.text, messages[i]->msg, sizeof message.text);
     sendMessage(channel, &message, -1);
   }
   return PAM_SUCCESS;
@@ -197,12 +186,9 @@ static void failDelay(int result, unsigned micros, void *_) {
 
 static int authenticate(const char *address) {
   static const struct pam_conv conversation = {converse, NULL};
-  char locale[40];
-  if (*choices.language) {
-    localeName(locale, sizeof locale, choices.language);
-    unsetenv("LANGUAGE"); // Has priority over the locale for translations
-  }
-  setlocale(LC_ALL, *choices.language ? locale : "");
+  g_autofree char *locale = *choices.language ? localeName(choices.language) : NULL;
+  if (locale) unsetenv("LANGUAGE"); // Has priority over the locale for translations
+  setlocale(LC_ALL, locale ?: "");
 
   cancelled = false;
   if (pam_start("wlvnc", *choices.name ? choices.name : NULL, &conversation, &pam) != PAM_SUCCESS) _exit(1);
@@ -295,7 +281,6 @@ static void execSession(void) {
   struct passwd *user = authenticatedUser();
   static const char *names[] = {"GEOM", "SESSION", "VNC"};
   const char *values[] = {setting("GEOM"), setting("SESSION"), setting("VNC")};
-  char locale[40];
 
   environ = pam_getenvlist(pam);
   setenv("HOME", user->pw_dir, 1);
@@ -308,8 +293,7 @@ static void execSession(void) {
   }
   if (*choices.layout) setenv("LAYOUT", choices.layout, 1);
   if (*choices.language) {
-    localeName(locale, sizeof locale, choices.language);
-    setenv("LANG", locale, 1);
+    setenv("LANG", localeName(choices.language), 1);
     unsetenv("LANGUAGE");
     unsetenv("LC_ALL");
   }
@@ -504,7 +488,7 @@ _Noreturn static void manage(int frontend, const char *address) {
       tries = 0;
     } else if (!cancelled) {
       reply.type = MSG_FAILED;
-      snprintf(reply.text, sizeof reply.text, "%s", pam_strerror(pam, result));
+      g_strlcpy(reply.text, pam_strerror(pam, result), sizeof reply.text);
       sendMessage(channel, &reply, -1);
       tries++;
     }

@@ -52,12 +52,14 @@ bool receiveMessage(int channel, struct message *message, int *fd);
 
 /** @return the value of a setting, or `NULL` if missing or disabled. */
 char *setting(const char *name);
+/** @return the values separated by spaces, empty if missing or disabled. */
+char **settingList(const char *name);
 /** @return the value in seconds, or `-1` if disabled or invalid. The unit is required: s, m, h or d. */
 int duration(const char *name, const char *value);
 /** @return whether the value is in the list of this setting. */
 bool isChoice(const char *name, const char *value);
 /** Languages can be given without encoding. */
-void localeName(char *to, size_t size, const char *language);
+char *localeName(const char *language);
 
 // end region
 // region frontend.c

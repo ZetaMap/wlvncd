@@ -12,7 +12,7 @@
 #include "wlvncd.h"
 
 enum { ROW_TOP = 62, ROW_H = 46, ROWS = 5, BAR_H = 38 };
-enum { MAX_USERS = 64, MAX_CHOICES = 16 };
+enum { MAX_USERS = 64 };
 enum { CLICK = 1, WHEEL_UP = 8, WHEEL_DOWN = 16 };
 /** Buttons of the bottom bar, bound to F1, F2 and F3. */
 enum { LAYOUT, LANGUAGE, THEME, OPTIONS, BUTTON_W = 78, BUTTONS_X = PANEL_W - 14 - OPTIONS * BUTTON_W };
@@ -115,7 +115,7 @@ static const struct { const char *code, *name, *other, *back, *failed, *noDeskto
 }, *language = languages;
 
 static int manager;
-static char host[65], locale[40];
+static char host[65], *locale;
 
 /** `WAITING` for the manager, so only the buttons can be used. */
 static enum { PICKING, ASKING, WAITING } state;
@@ -125,7 +125,7 @@ static bool isFromList;
 
 static struct { char name[128], fullName[96], layout[32], language[32]; unsigned id; } users[MAX_USERS];
 static int userCount, top, selection;
-static struct { const char *choices[MAX_CHOICES]; int count, selected; bool touched; } options[OPTIONS];
+static struct { char **choices; int count, selected; bool touched; } options[OPTIONS];
 /** Text typed before its question. Either while waiting for a slow PAM module, or a name that is not in the list. */
 static struct { uint32_t keys[64]; int count; } early;
 /** Position is relative to the panel. `pressed` only contains the new ones. */
@@ -146,8 +146,8 @@ static void apply(int option) {
   }
   if (option != LANGUAGE) return;
 
-  const char *name = selected(option), *system = getenv("LANG");
-  localeName(locale, sizeof locale, name ? name : system ? system : "C");
+  g_free(locale);
+  locale = localeName(selected(option) ?: getenv("LANG") ?: "C");
   language = languages;
   for (size_t i=0; i<G_N_ELEMENTS(languages); i++) {
     if (!strncmp(languages[i].code, locale, 2)) language = &languages[i];
@@ -155,11 +155,8 @@ static void apply(int option) {
 }
 
 static void loadOption(int option, const char *name) {
-  char *value = setting(name);
-  // Copied because strtok() would break it for others
-  for (char *s = value ? strtok(strdup(value), " ") : NULL; s; s = strtok(NULL, " ")) {
-    if (options[option].count < MAX_CHOICES) options[option].choices[options[option].count++] = s;
-  }
+  options[option].choices = settingList(name);
+  options[option].count = g_strv_length(options[option].choices);
   apply(option);
 }
 
@@ -272,11 +269,10 @@ static void clearText(void) {
 
 static void sendToManager(int type, const char *name, const char *text) {
   struct message message = {.type = type};
-  const char *layout = selected(LAYOUT), *lang = selected(LANGUAGE);
-  snprintf(message.name, sizeof message.name, "%s", name);
-  snprintf(message.text, sizeof message.text, "%s", text);
-  snprintf(message.layout, sizeof message.layout, "%s", layout ? layout : "");
-  snprintf(message.language, sizeof message.language, "%s", lang ? lang : "");
+  g_strlcpy(message.name, name, sizeof message.name);
+  g_strlcpy(message.text, text, sizeof message.text);
+  g_strlcpy(message.layout, selected(LAYOUT) ?: "", sizeof message.layout);
+  g_strlcpy(message.language, selected(LANGUAGE) ?: "", sizeof message.language);
   message.layoutTouched = options[LAYOUT].touched;
   message.languageTouched = options[LANGUAGE].touched;
   sendMessage(manager, &message, -1);
@@ -293,7 +289,7 @@ static void waitManager(void) {
 
 /** @param name can be empty, then PAM will ask it. */
 static void requestLogin(const char *name) {
-  if (name != prompt.user) snprintf(prompt.user, sizeof prompt.user, "%s", name);
+  if (name != prompt.user) g_strlcpy(prompt.user, name, sizeof prompt.user);
   sendToManager(MSG_LOGIN, prompt.user, "");
   waitManager();
 }
@@ -311,8 +307,8 @@ static void pickUser(void) {
 
 /** Adds a message under the field. It will be cleared at the next answer. */
 static void say(const char *message) {
-  size_t length = strlen(prompt.info);
-  snprintf(prompt.info + length, sizeof prompt.info - length, "%s%s", length ? "\n" : "", message);
+  if (*prompt.info) g_strlcat(prompt.info, "\n", sizeof prompt.info);
+  g_strlcat(prompt.info, message, sizeof prompt.info);
   draw();
 }
 
@@ -321,8 +317,8 @@ void greeterMessage(const struct message *message) {
     case MSG_ASK: {
       state = ASKING;
       prompt.visible = message->value;
-      snprintf(prompt.label, sizeof prompt.label, "%s", message->text);
-      snprintf(prompt.user, sizeof prompt.user, "%s", message->name);
+      g_strlcpy(prompt.label, message->text, sizeof prompt.label);
+      g_strlcpy(prompt.user, message->name, sizeof prompt.user);
       clearText();
       draw();
       // Those after a validation are for the next question, and will be added again
@@ -475,10 +471,10 @@ void initGreeter(int channel) {
   while (receiveMessage(manager, &message, NULL)) {
     if (message.type == MSG_READY) return;
     if (message.type != MSG_USER || userCount == MAX_USERS) continue;
-    snprintf(users[userCount].name, sizeof users->name, "%s", message.name);
-    snprintf(users[userCount].fullName, sizeof users->fullName, "%.95s", message.text);
-    snprintf(users[userCount].layout, sizeof users->layout, "%s", message.layout);
-    snprintf(users[userCount].language, sizeof users->language, "%s", message.language);
+    g_strlcpy(users[userCount].name, message.name, sizeof users->name);
+    g_strlcpy(users[userCount].fullName, message.text, sizeof users->fullName);
+    g_strlcpy(users[userCount].layout, message.layout, sizeof users->layout);
+    g_strlcpy(users[userCount].language, message.language, sizeof users->language);
     users[userCount++].id = message.value;
   }
   exit(1);
