@@ -78,7 +78,7 @@ static bool receiveRect(int session) {
     case ENC_TIGHT: return receiveTight(session, width, height);
     case ENC_ZRLE: return receive(session, 4) && receive(session, u32(rect.data + 12));
     case ENC_CURSOR: return receive(session, (size_t)width * height * pixelSize() + (width + 7) / 8 * height);
-    case ENC_QEMU_KEY: return true;
+    case ENC_QEMU_KEY: case ENC_LAST_RECT: return true;
 
     case ENC_EXT_DESKTOP_SIZE:
       if (!receive(session, 4) || !receive(session, 16 * rect.data[12])) return false;
@@ -90,7 +90,7 @@ static bool receiveRect(int session) {
       return true;
 
     default:
-      fprintf(stderr, "Unexpected encoding from wayvnc: %d\n", encoding);
+      fprintf(stderr, "Unexpected encoding from the session: %d\n", encoding);
       exit(1);
   }
 }
@@ -114,12 +114,20 @@ static void sendReset(int count) {
   }
 }
 
+/** Instead of the number of rectangles, when the server doesn't know it yet. */
+enum { UNTIL_LAST_RECT = 0xffff };
+
 static bool endSession(int missing) {
   if (missing == 0) {
     writeClient((uint8_t[]){UPDATE, 0, 0, 1}, 4);
     missing = 1;
   }
-  sendReset(missing);
+  sendReset(missing == UNTIL_LAST_RECT ? 1 : missing);
+  if (missing == UNTIL_LAST_RECT) {
+    uint8_t last[12];
+    putRect(last, 0, 0, 0, 0, ENC_LAST_RECT);
+    writeClient(last, sizeof last);
+  }
   // Same problem with ZRLE, but without solution. Also give up if the session was too small for the login screen.
   if (client.zrle || client.screenW < PANEL_W || client.screenH < PANEL_H) closeClient();
   return false;
@@ -186,8 +194,9 @@ static bool relayToClient(int session) {
       int count = u16(rect.data + 2);
       writeClient(rect.data, 4);
       for (int i=0; i<count; i++) {
-        if (!receiveRect(session)) return endSession(count - i);
+        if (!receiveRect(session)) return endSession(count == UNTIL_LAST_RECT ? count : count - i);
         writeClient(rect.data, rect.size);
+        if ((int)u32(rect.data + 8) == ENC_LAST_RECT) break;
       }
       client.waiting = client.refresh = false;
       return true;
@@ -206,7 +215,7 @@ static bool relayToClient(int session) {
     }
 
     default:
-      fprintf(stderr, "Unexpected message from wayvnc: %d\n", rect.data[0]);
+      fprintf(stderr, "Unexpected message from the session: %d\n", rect.data[0]);
       exit(1);
   }
 }

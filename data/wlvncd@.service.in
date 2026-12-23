@@ -1,5 +1,5 @@
 [Unit]
-Description=Wayland VNC login (%I)
+Description=VNC login (%I)
 CollectMode=inactive-or-failed
 
 [Service]

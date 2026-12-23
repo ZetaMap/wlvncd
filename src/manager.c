@@ -28,8 +28,11 @@
 #define DAEMON_USER "wlvnc"
 /** One file per user that already logged in. Used as session lock, and to remember the layout and language. */
 #define STATE_DIR "/var/lib/wlvnc"
+#define SESSION_SCRIPT PREFIX "/libexec/wlvnc-session"
 
 enum { MAX_LISTED = 64, MAX_TRIES = 3 };
+/** Exit status of the session script. */
+enum { NO_DESKTOP = 3 };
 enum { SESSION_TIMEOUT = 20, KILL_TIMEOUT = 10 }; //s
 
 
@@ -40,6 +43,8 @@ static pam_handle_t *pam;
 static bool cancelled;
 /** Last message with what the user selected. */
 static struct message choices;
+/** Of the last session that didn't start. */
+static int exitStatus;
 
 
 // region accounts
@@ -259,7 +264,7 @@ static void superviseSession(pid_t session, const char *path, int fifo, int time
         if (i == KILL_TIMEOUT * 50) kill(-session, SIGKILL);
         usleep(20000);
       }
-      break;
+      return;
     }
 
     if (isUsed) {
@@ -277,8 +282,6 @@ static void superviseSession(pid_t session, const char *path, int fifo, int time
     }
     delay.tv_sec = timeout;
   }
-
-  waitpid(session, NULL, 0);
 }
 
 /** Permanently becomes the user. */
@@ -290,7 +293,8 @@ static void dropPrivileges(const struct passwd *user) {
 
 static void execSession(void) {
   struct passwd *user = authenticatedUser();
-  const char *geometry = setting("GEOM");
+  static const char *names[] = {"GEOM", "SESSION", "VNC"};
+  const char *values[] = {setting("GEOM"), setting("SESSION"), setting("VNC")};
   char locale[40];
 
   environ = pam_getenvlist(pam);
@@ -299,7 +303,9 @@ static void execSession(void) {
   setenv("USER", user->pw_name, 1);
   setenv("LOGNAME", user->pw_name, 1);
   setenv("PATH", "/usr/local/bin:/usr/bin:/bin", 0);
-  setenv("GEOM", geometry ? geometry : "1920x1080", 1);
+  for (int i=0; i<3; i++) {
+    if (values[i]) setenv(names[i], values[i], 1);
+  }
   if (*choices.layout) setenv("LAYOUT", choices.layout, 1);
   if (*choices.language) {
     localeName(locale, sizeof locale, choices.language);
@@ -310,7 +316,7 @@ static void execSession(void) {
 
   dropPrivileges(user);
   if (chdir(user->pw_dir) && chdir("/")) _exit(1);
-  execl(user->pw_shell, user->pw_shell, "-lc", "exec " PREFIX "/libexec/wlvnc-session", NULL);
+  execl(user->pw_shell, user->pw_shell, "-lc", "exec " SESSION_SCRIPT, NULL);
   _exit(127);
 }
 
@@ -343,14 +349,15 @@ static pid_t startSession(void) {
     execSession();
   }
   if (fifo >= 0) superviseSession(session, path, fifo, timeout);
-  else waitpid(session, NULL, 0);
+  int status = 0;
+  waitpid(session, &status, 0);
   pam_close_session(pam, 0);
   pam_setcred(pam, PAM_DELETE_CRED);
   pam_end(pam, 0);
-  _exit(0);
+  _exit(WEXITSTATUS(status));
 }
 
-/** For everything in the directory of the user, until `becomeRoot`. */
+/** Until `becomeRoot`. */
 static void becomeUser(const struct passwd *user) {
   if (initgroups(user->pw_name, user->pw_gid) || setegid(user->pw_gid) || seteuid(user->pw_uid)) _exit(1);
 }
@@ -360,49 +367,40 @@ static void becomeRoot(void) {
 }
 
 /**
- * Applies the selected layout to an already running session.
- * The keymap comes from the virtual keyboard of wayvnc, so restarting only wayvnc is enough and applications are kept.
- * The session script restarts it as soon as it exits, after reading the layout file.
- * @return whether wayvnc is restarting, so the socket is not valid anymore.
+ * Applies the selected layout to an already running session. How depends on the desktop, so the session script does it.
+ * @return whether the VNC server is restarting, so the connection is not valid anymore.
  */
-static bool changeLayout(int socket, const char *dir) {
-  char path[48], current[64] = "";
+static bool changeLayout(const struct passwd *user) {
+  int status;
+  char dir[32];
   if (!*choices.layout) return false;
 
-  snprintf(path, sizeof path, "%s/layout", dir);
-  int file = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-  if (file < 0) return false;
-  if (read(file, current, sizeof current - 1) < 0) *current = 0;
-  current[strcspn(current, "\n")] = 0;
-  bool changed = strcmp(current, choices.layout) && !ftruncate(file, 0) && !lseek(file, 0, SEEK_SET);
-  if (changed) dprintf(file, "%s\n", choices.layout);
-  close(file);
-  if (!changed) return false;
-
-  // The kernel knows who is listening on the other side, no need of a pid file
-  struct ucred wayvnc;
-  socklen_t size = sizeof wayvnc;
-  if (getsockopt(socket, SOL_SOCKET, SO_PEERCRED, &wayvnc, &size) || wayvnc.pid < 2) return false;
-  if (kill(wayvnc.pid, SIGTERM)) return false;
-  while (!kill(wayvnc.pid, 0)) usleep(5000); // Else we could connect to the dying one
-  return true;
+  pid_t script = fork();
+  if (script == 0) {
+    snprintf(dir, sizeof dir, "/run/user/%u", user->pw_uid);
+    dropPrivileges(user);
+    clearenv();
+    setenv("PATH", "/usr/local/bin:/usr/bin:/bin", 1);
+    setenv("XDG_RUNTIME_DIR", dir, 1);
+    setenv("LAYOUT", choices.layout, 1);
+    execl(SESSION_SCRIPT, SESSION_SCRIPT, "layout", NULL);
+    _exit(127);
+  }
+  return waitpid(script, &status, 0) == script && !status;
 }
 
-/** @return a connection to the wayvnc of the user, or `-1` if not ready. */
+/** @return a connection to the VNC server of the user, or `-1` if not ready. */
 static int connectSession(const struct passwd *user) {
-  char dir[40];
   struct sockaddr_un address = {.sun_family = AF_UNIX};
-  snprintf(dir, sizeof dir, "/run/user/%u/wlvnc", user->pw_uid);
-  snprintf(address.sun_path, sizeof address.sun_path, "%s/vnc", dir);
+  snprintf(address.sun_path, sizeof address.sun_path, "/run/user/%u/wlvnc/vnc", user->pw_uid);
   int session = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 
   // This MUST be done as the user, who owns the directory and could replace the socket by a link to the one of someone
   // else, that has no password
   becomeUser(user);
   bool connected = !connect(session, (struct sockaddr*)&address, sizeof address);
-  if (connected && changeLayout(session, dir)) connected = false;
   becomeRoot();
-  if (connected) return session;
+  if (connected && !changeLayout(user)) return session;
   close(session);
   return -1;
 }
@@ -410,9 +408,11 @@ static int connectSession(const struct passwd *user) {
 /**
  * Opens the session of the user.
  * @param canStart whether it must be started if there is none, `pam` is then required.
- * @return a connection to its wayvnc, or `-1` if there is no session or if it doesn't start.
+ * @return a connection to its VNC server, or `-1` if there is no session or if it doesn't start. `exitStatus` can tell
+ *   why.
  */
 static int openSession(const struct passwd *user, bool canStart) {
+  exitStatus = 0;
   char path[40];
   snprintf(path, sizeof path, STATE_DIR "/%u", user->pw_uid);
   int lock = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600), session = -1;
@@ -434,7 +434,7 @@ static int openSession(const struct passwd *user, bool canStart) {
       lock = -1;
     }
     session = connectSession(user);
-    if (session >= 0 || (leader && waitpid(leader, NULL, WNOHANG) == leader)) break;
+    if (session >= 0 || (leader && waitpid(leader, &exitStatus, WNOHANG) == leader)) break;
     usleep(20000);
   }
   if (lock >= 0) close(lock);
@@ -494,8 +494,10 @@ _Noreturn static void manage(int frontend, const char *address) {
       userSetting(&user, "LOGOUT", afterLogout);
       reply.value = idleTimeout = userDuration(&user, "IDLE_TIMEOUT");
       int session = openSession(&user, true);
-      if (session < 0) reply.type = MSG_FAILED;
-      else setPresence(&user);
+      if (session < 0) {
+        reply.type = MSG_FAILED;
+        reply.value = WEXITSTATUS(exitStatus) == NO_DESKTOP;
+      } else setPresence(&user);
       sendMessage(channel, &reply, session);
       if (session >= 0) close(session);
       tries = 0;

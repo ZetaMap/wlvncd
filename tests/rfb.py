@@ -2,8 +2,9 @@
 import queue, random, socket, struct, threading, zlib
 
 RAW, COPY, RRE, TIGHT, ZRLE = 0, 1, 2, 7, 16
+LAST_RECT, UNTIL_LAST_RECT = -224, 0xffff
 CURSOR, DESKTOP_SIZE, EXT_DESKTOP_SIZE, QEMU_KEY = -239, -223, -308, -258
-ALL = (TIGHT, COPY, RRE, RAW, CURSOR, DESKTOP_SIZE, EXT_DESKTOP_SIZE, QEMU_KEY)
+ALL = (TIGHT, COPY, RRE, RAW, CURSOR, DESKTOP_SIZE, EXT_DESKTOP_SIZE, QEMU_KEY, LAST_RECT)
 FORMAT = struct.pack(">BBBBHHHBBB3x", 32, 24, 0, 1, 255, 255, 255, 16, 8, 0)
 RETURN, ESCAPE, UP, DOWN, F1, F2 = 0xff0d, 0xff1b, 0xff52, 0xff54, 0xffbe, 0xffbf
 
@@ -100,7 +101,7 @@ class Client:
     elif encoding == ZRLE: receive(self.socket, *struct.unpack(">I", receive(self.socket, 4)))
     elif encoding == CURSOR: receive(self.socket, width * height * pixel + (width + 7) // 8 * height)
     elif encoding == EXT_DESKTOP_SIZE: receive(self.socket, 3 + 16 * receive(self.socket, 1)[0])
-    elif encoding not in (DESKTOP_SIZE, QEMU_KEY): raise AssertionError("invalid encoding %d" % encoding)
+    elif encoding not in (DESKTOP_SIZE, QEMU_KEY, LAST_RECT): raise AssertionError("invalid encoding %d" % encoding)
     if encoding in (DESKTOP_SIZE, EXT_DESKTOP_SIZE): self.width, self.height = width, height
     return x, y, width, height, encoding, content
 
@@ -112,7 +113,8 @@ class Client:
       if kind == 3: receive(self.socket, abs(struct.unpack(">3xi", receive(self.socket, 7))[0]))
       else: assert kind == 2, "invalid message %d" % kind
     count, = struct.unpack(">xH", receive(self.socket, 3))
-    return [self.rect() for _ in range(count)]
+    if count != UNTIL_LAST_RECT: return [self.rect() for _ in range(count)]
+    return list(iter(self.rect, (0, 0, 0, 0, LAST_RECT, None)))
 
   def update(self):
     """@return the rectangles of the next update."""
@@ -129,7 +131,7 @@ class Client:
 
 
 class Session:
-  """Plays wayvnc. Updates are random but valid, and Tight streams live as long as the connection."""
+  """Plays the VNC server of a session. Updates are random but valid, and Tight streams live as long as the connection."""
   def __init__(self, sock, seed=0, width=640, height=480):
     self.socket, self.random, self.width, self.height = sock, random.Random(seed), width, height
     self.streams = [zlib.compressobj() for _ in range(4)]
@@ -194,4 +196,7 @@ class Session:
     if self.random.random() < .1: return b"\2"
     if self.random.random() < .1: return struct.pack(">Bxxxi", 3, self.random.choice((5, -5))) + b"hello"
     rects = [self.rect() for _ in range(self.random.randrange(1, 6))]
-    return struct.pack(">BxH", 0, len(rects)) + b"".join(rects)
+    if LAST_RECT not in self.encodings or self.random.random() < .5:
+      return struct.pack(">BxH", 0, len(rects)) + b"".join(rects)
+    # What TigerVNC does, as it doesn't know the number of rectangles in advance
+    return struct.pack(">BxH", 0, UNTIL_LAST_RECT) + b"".join(rects) + struct.pack(">HHHHi", 0, 0, 0, 0, LAST_RECT)

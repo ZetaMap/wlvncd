@@ -61,7 +61,7 @@ static void initScreen(void) {
 
 /**
  * Only sends Raw and RRE rectangles because they are stateless. Tight and ZRLE use zlib streams living as long as the
- * connection, that wayvnc must find untouched.
+ * connection, that the session must find untouched.
  */
 static uint8_t *putBackground(uint8_t *to) {
   if (client.rre) {
@@ -163,19 +163,19 @@ static int drawText(int x, int y, int width, int size, uint32_t color, const cha
 // end region
 
 /** Only our own texts, PAM modules already translate theirs. The first one is the fallback. */
-static const struct { const char *code, *name, *other, *back, *failed, *idle; } languages[] = {
+static const struct { const char *code, *name, *other, *back, *failed, *noDesktop, *idle; } languages[] = {
   {"en", "English", "Other user…", "← Switch account (Esc)", "Session failed to start",
-   "Disconnected after inactivity"},
+   "No usable desktop on this machine", "Disconnected after inactivity"},
   {"fr", "Français", "Autre utilisateur…", "← Changer de compte (Échap)", "Échec du démarrage de la session",
-   "Déconnecté après inactivité"},
+   "Aucun bureau utilisable sur cette machine", "Déconnecté après inactivité"},
   {"de", "Deutsch", "Anderer Benutzer…", "← Konto wechseln (Esc)", "Sitzung konnte nicht gestartet werden",
-   "Wegen Inaktivität getrennt"},
+   "Kein nutzbarer Desktop auf diesem Rechner", "Wegen Inaktivität getrennt"},
   {"es", "Español", "Otro usuario…", "← Cambiar de cuenta (Esc)", "No se pudo iniciar la sesión",
-   "Desconectado por inactividad"},
+   "No hay ningún escritorio utilizable en este equipo", "Desconectado por inactividad"},
   {"it", "Italiano", "Altro utente…", "← Cambia account (Esc)", "Impossibile avviare la sessione",
-   "Disconnesso per inattività"},
+   "Nessun desktop utilizzabile su questo computer", "Disconnesso per inattività"},
   {"pt", "Português", "Outro utilizador…", "← Mudar de conta (Esc)", "Falha ao iniciar a sessão",
-   "Desligado por inatividade"},
+   "Nenhum ambiente gráfico utilizável neste computador", "Desligado por inatividade"},
 }, *language = languages;
 
 static int manager;
@@ -426,7 +426,7 @@ void greeterManagerMessage(const struct message *message) {
       return;
 
     case MSG_FAILED:
-      say(*message->text ? message->text : language->failed);
+      say(*message->text ? message->text : message->value ? language->noDesktop : language->failed);
       early.count = 0; // It was for a question that will not come, and the next one can be visible
       requestLogin(isFromList ? prompt.user : ""); // Maybe a typo in the name, ask it again
       return;

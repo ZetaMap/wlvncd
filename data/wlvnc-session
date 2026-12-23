@@ -1,34 +1,124 @@
 #!/bin/sh
-# Started by wlvncd as the user, in a login shell. Runs the compositor, which runs "wlvnc-session init" once ready.
+# Started by wlvncd as the user, in a login shell. Runs a desktop, and a VNC server listening on $SOCKET.
 dir=$XDG_RUNTIME_DIR/wlvnc
+export SOCKET="$dir/vnc"
 
-# "layout[:variant]". Rewritten by wlvncd when another layout is selected for a running session.
+has() { command -v "$1" >/dev/null; }
+
+# "layout[:variant]"
 readLayout() {
   [ -s "$dir/layout" ] && IFS=: read -r XKB_DEFAULT_LAYOUT XKB_DEFAULT_VARIANT <"$dir/layout" &&
     export XKB_DEFAULT_LAYOUT XKB_DEFAULT_VARIANT
 }
 
-if [ "$1" = init ]; then
-  wlr-randr --output HEADLESS-1 --custom-mode "$GEOM"
-  # Restart wayvnc when it exits, so a crash or a new layout doesn't close the applications.
-  # wlr-randr only answers if the compositor is alive, else we would loop forever after a logout.
-  while wlr-randr >/dev/null 2>&1; do
-    rm -f "$dir/vnc" "$dir/ctl" # wayvnc refuses to start if a crash left them
-    readLayout
-    wayvnc -S "$dir/ctl" -u "$dir/vnc"
-    sleep .2
+setX11Layout() { readLayout && setxkbmap -layout "$XKB_DEFAULT_LAYOUT" -variant "$XKB_DEFAULT_VARIANT"; }
+
+# Desktops are described in the same files as for other login managers. The name can be a pattern.
+findDesktop() {
+  for file in /usr/local/share/"$1"/$2.desktop /usr/share/"$1"/$2.desktop; do
+    desktop=$(sed -n 's/ %[a-zA-Z]//g; s/^Exec=//p' "$file" 2>/dev/null | head -n1)
+    kind=$1
+    [ "$desktop" ] && has "${desktop%% *}" && return
   done
-  exit
-fi
+  return 1
+}
+
+findAnyDesktop() {
+  if [ "$VNC" ] && [ "$SESSION" ]; then
+    findDesktop wayland-sessions "$SESSION" && return
+  elif [ "$VNC" ]; then
+    findDesktop wayland-sessions labwc && return
+    findDesktop wayland-sessions sway && return
+  fi
+  has Xvnc && findDesktop xsessions "${SESSION:-*}" && return
+  # Not a name, so the command of a compositor
+  [ "$VNC" ] && has "${SESSION%% *}" && desktop=$SESSION kind=wayland-sessions
+}
+
+# Xvnc is both the display and the VNC server
+runX11() {
+  export XDG_SESSION_TYPE=x11 XAUTHORITY="$dir/auth"
+  rm -f "$XAUTHORITY" "$dir/fifo"
+  mkfifo "$dir/fifo"
+  # Without a cookie, all local users could connect to it. The server ignores the display number, not known yet.
+  cookie=$(mcookie) && xauth -q add :0 . "$cookie" && [ -s "$XAUTHORITY" ] || exit 1
+  Xvnc -displayfd 3 -auth "$XAUTHORITY" -geometry "$GEOM" -depth 24 -rfbunixpath "$SOCKET" -rfbport -1 \
+    -SecurityTypes None -AlwaysShared 3>"$dir/fifo" &
+  read -r number <"$dir/fifo" || exit 1
+  export DISPLAY=":$number"
+  xauth -q add "$DISPLAY" . "$cookie"
+  echo "$DISPLAY" >"$dir/display"
+  setX11Layout
+  eval "$desktop"
+  kill $!
+}
+
+runWayland() {
+  export WLR_BACKENDS=headless XDG_SESSION_TYPE=wayland
+  readLayout
+  touch "$dir/start"
+  WAYLAND_DISPLAY=
+  eval "$desktop &"
+  compositor=$!
+  isAlive() { kill -0 $compositor 2>/dev/null; }
+  until [ "$WAYLAND_DISPLAY" ]; do
+    isAlive || exit 1
+    sleep .05
+    WAYLAND_DISPLAY=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'wayland-*' -newer "$dir/start" | head -n1)
+  done
+  export WAYLAND_DISPLAY
+
+  if has wlr-randr; then
+    until wlr-randr >/dev/null 2>&1; do isAlive || exit 1; sleep .05; done
+    wlr-randr --output HEADLESS-1 --custom-mode "$GEOM"
+  fi
+  # Restart the VNC server when it exits, so a crash or a new layout doesn't close the applications
+  while isAlive; do
+    rm -f "$SOCKET" "$SOCKET.ctl" # wayvnc refuses to start if a crash left them
+    readLayout
+    (eval "exec $VNC") &
+    echo $! >"$dir/pid"
+    wait $!
+    sleep .2
+  done &
+  wait $compositor
+  kill "$(cat "$dir/pid")" # Some don't notice it
+}
+
+case $1 in
+  # Applies $LAYOUT to the running session. Fails if the connection to the VNC server can be kept.
+  layout)
+    [ "$(cat "$dir/layout" 2>/dev/null)" != "$LAYOUT" ] && echo "$LAYOUT" >"$dir/layout" || exit 1
+    if [ -e "$dir/display" ]; then
+      DISPLAY=$(cat "$dir/display") XAUTHORITY="$dir/auth" setX11Layout
+      exit 1
+    fi
+    rm -f "$SOCKET"
+    kill "$(cat "$dir/pid")"
+    exit;;
+  run)
+    if [ "$kind" = xsessions ]; then runX11; else runWayland; fi
+    exit;;
+  ?*) exit 1;;
+esac
 
 mkdir -pm700 "$dir"
-export WLR_BACKENDS=headless
-WM="labwc -s '$0 init'"
+rm -f "$dir/display" "$SOCKET"
 selected=$LAYOUT
 [ -r ~/.config/wlvnc ] && . ~/.config/wlvnc
-export GEOM
 LAYOUT=${selected:-$LAYOUT}
 if [ "$LAYOUT" ]; then echo "$LAYOUT" >"$dir/layout"; else rm -f "$dir/layout"; fi
-readLayout
+
+[ "$VNC" ] || ! has wayvnc || VNC='wayvnc -S "$SOCKET.ctl" -u "$SOCKET"'
+findAnyDesktop || {
+  echo "Nothing to run for SESSION=${SESSION:-auto}. Install labwc, wayvnc and wlr-randr, or Xvnc (TigerVNC) and" \
+    "an X11 desktop." >&2
+  exit 3
+}
+
+GEOM=${GEOM:-1920x1080}
+export GEOM VNC desktop kind
+names=$(sed -n 's/^DesktopNames=//p' "$file" 2>/dev/null | head -n1 | tr ';' ':')
+[ -z "$names" ] || export XDG_CURRENT_DESKTOP="${names%:}"
 # Private D-Bus, to not open applications in another session of the same user
-eval "exec dbus-run-session -- $WM"
+exec dbus-run-session -- "$0" run

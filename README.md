@@ -1,19 +1,19 @@
 # wlvncd
 
-A login screen for headless Wayland machines, over VNC. Like RDP on Windows: you connect, you log in, and your desktop appears **in the same connection**. After a logout, the login screen comes back, still without reconnecting.
+A login screen for headless Linux machines, over VNC, with Wayland and X11 desktops. Like RDP on Windows: you connect, you log in, and your desktop appears **in the same connection**. After a logout, the login screen comes back, still without reconnecting.
 
 ![Login screen](docs/login.png)
 
 Made for shared machines accessed remotely, like computer labs: one port for everyone, one session per user, and accounts from anything supported by PAM (local, LDAP, Active Directory, Kerberos, one-time codes...).
 
-**Before trying it**: sessions run with [labwc](https://github.com/labwc/labwc) or [sway](https://github.com/swaywm/sway). GNOME and KDE are not possible, because [wayvnc](https://github.com/any1/wayvnc) only supports wlroots compositors.
+It uses the desktop and the VNC server that are already installed, see [Desktops](#desktops). For now, this excludes GNOME and KDE on Wayland.
 
 ## How it works
 
 ```
              one connection, kept until the client leaves
  VNC client <============================================> frontend ----> login screen
- (TigerVNC, noVNC)                                     (unprivileged) \-> wayvnc of the user's session
+ (TigerVNC, noVNC)                                     (unprivileged) \-> VNC server of the user's session
                                                               |
                                                        manager (root): PAM, sessions
 ```
@@ -21,7 +21,7 @@ Made for shared machines accessed remotely, like computer labs: one port for eve
 - A Wayland session cannot be moved to another compositor, but the VNC socket doesn't belong to Wayland. So the frontend keeps it, and only changes what is behind.
 - Compression streams live as long as a VNC connection. When a session ends, the frontend completes the current image and asks the client to reset them, so the next session can start with new ones.
 - Sessions are opened with logind and survive to the client. Connect again to find your applications as you left them, or from two clients at the same time to share the screen.
-- If wayvnc crashes, it's restarted and the client doesn't notice it.
+- On Wayland, if the VNC server crashes, it's restarted and the client doesn't notice it. On X11 it's also the display, so the session ends.
 
 ## Install
 
@@ -33,7 +33,7 @@ sudo dnf install ./wlvncd-*.rpm
 sudo pacman -U wlvncd-*.pkg.tar.zst
 ```
 
-Then open the port 5900. The first start creates a self-signed certificate for the name of the machine:
+A desktop is also needed if there is none yet, see [Desktops](#desktops). Then open the port 5900. The first start creates a self-signed certificate for the name of the machine:
 
 ```sh
 sudo systemctl enable --now wlvncd.socket
@@ -44,7 +44,7 @@ sudo systemctl enable --now wlvncd.socket
 
 ```sh
 sudo apt install gcc make pkg-config libpango1.0-dev libssl-dev libxkbcommon-dev libpam0g-dev \
-                 labwc wayvnc wlr-randr dbus foot
+                 dbus openssl
 make
 sudo make install
 sudo systemd-sysusers
@@ -72,6 +72,30 @@ websockify --web /usr/share/novnc 127.0.0.1:6080 127.0.0.1:5900
 
 Connections from the machine itself don't need encryption, so an SSH tunnel also works with any client: `ssh -L 5900:127.0.0.1:5900 server-name`.
 
+## Desktops
+
+There are many of them, so none is installed with wlvncd. It looks for what is there when a user logs in:
+
+| Desktop | VNC server | |
+|---|---|---|
+| labwc, sway | [wayvnc](https://github.com/any1/wayvnc), and wlr-randr for the screen size | Used first if installed |
+| XFCE | Xvnc, from [TigerVNC](https://tigervnc.org) | Runs on X11 |
+| XFCE 4.20 on Wayland | wayvnc, wlr-randr and labwc | With `SESSION=xfce-wayland` |
+| Others on X11 | Xvnc | Should work, not tested |
+
+For example, one of these on Debian and Ubuntu:
+
+```sh
+sudo apt install labwc wayvnc wlr-randr foot
+sudo apt install xfce4 tigervnc-standalone-server
+```
+
+`SESSION` selects a desktop when there are several. It's the name of a file in `/usr/share/wayland-sessions` or `/usr/share/xsessions`, as for other login managers, or the command of a wlroots compositor.
+
+`VNC` replaces wayvnc by another server for Wayland, as long as it can listen on a unix socket without password. Tested with the `w0vncserver` of TigerVNC 1.16.
+
+A VNC server that is already running cannot be used: it only shows the screen of who started it, and wlvncd needs one for each user.
+
 ## Configuration
 
 `/etc/wlvnc/conf`, applied to new connections. Everything can be disabled with `none` or `off`.
@@ -79,6 +103,8 @@ Connections from the machine itself don't need encryption, so an SSH tunnel also
 | Name | Example | |
 |---|---|---|
 | `GEOM` | `1920x1080` | Screen size |
+| `SESSION` | `xfce` | Desktop to run, instead of the first that is found |
+| `VNC` | `w0vncserver ...` | Command to run instead of wayvnc |
 | `USERS` | `"auto alice"` | Accounts to list: names, and/or `auto` for local ones and those who already logged in. Other names can still be typed |
 | `LAYOUTS` | `"fr us fr:bepo"` | Keyboard layouts to choose from (F1) |
 | `LANGS` | `"fr_FR en_US"` | Languages to choose from (F2) |
@@ -100,12 +126,10 @@ By default, sessions are never left or closed by themselves. `DISCONNECTED_TIMEO
 Users can have a `~/.config/wlvnc`, which is a shell script:
 
 ```sh
-WM="sway"            # Must run "wlvnc-session init" once started, by default: labwc -s '... init'
+SESSION=sway
 GEOM=1280x720
 LAYOUT=fr:bepo       # Only if LAYOUTS is disabled
 ```
-
-With sway, add `exec /usr/libexec/wlvnc-session init` to its configuration, or `/usr/local/libexec` if installed from the sources.
 
 PAM rules are in `/etc/pam.d/wlvnc`. By default, they are the ones of a console login, without system accounts like root.
 

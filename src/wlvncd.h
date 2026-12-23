@@ -26,13 +26,13 @@ enum {
   MSG_READY,    // No more accounts, or no more session
   MSG_ASK,      // PAM needs an answer. `value` tells if it can be displayed, `name` is the user if known
   MSG_SAY,      // PAM has something to say
-  MSG_FAILED,   // Must login again. An empty text means that the session cannot be started
-  MSG_SESSION,  // Logged in, comes with a connection to the wayvnc of the session. `value` is the idle timeout
+  MSG_FAILED,   // Must login again. An empty text means that the session cannot start, `value` if there is no desktop
+  MSG_SESSION,  // Logged in, comes with a connection to the VNC server of the session. `value` is the idle timeout
   // From the frontend
   MSG_LOGIN,    // Starts an authentication. An empty name lets PAM ask it
   MSG_ANSWER,
   MSG_CANCEL,   // Instead of an answer
-  MSG_RESUME,   // The session closed our connection. Maybe just a crash of wayvnc, so ask a new one if still running
+  MSG_RESUME,   // The session closed our connection. Maybe just a crash of its VNC server, so ask a new one
   MSG_LEAVE,    // Same, but the client must not go back to it
 };
 
@@ -69,12 +69,13 @@ _Noreturn void serve(int manager, bool isLocal);
 enum { SET_FORMAT = 0, SET_ENCODINGS = 2, UPDATE_REQUEST, KEY_EVENT, POINTER_EVENT, CUT_TEXT };
 enum { SET_DESKTOP_SIZE = 251, QEMU_EVENT = 255 };
 enum { ENC_RAW = 0, ENC_COPY = 1, ENC_RRE = 2, ENC_TIGHT = 7, ENC_ZRLE = 16 };
-enum { ENC_DESKTOP_SIZE = -223, ENC_CURSOR = -239, ENC_QEMU_KEY = -258, ENC_EXT_DESKTOP_SIZE = -308 };
+enum { ENC_DESKTOP_SIZE = -223, ENC_LAST_RECT = -224, ENC_CURSOR = -239, ENC_QEMU_KEY = -258,
+       ENC_EXT_DESKTOP_SIZE = -308 };
 enum { ENC_EXT_CLIPBOARD = -1063131698 };
 enum { SEC_NONE = 1, SEC_VENCRYPT = 19, SEC_X509_NONE = 260 };
 enum { MAX_ENCODINGS = 256 };
 
-/** Everything the client told us, because it must be repeated to the wayvnc of each session. */
+/** Everything the client told us, because it must be repeated to the VNC server of each session. */
 extern struct client {
   int screenW, screenH;
   uint8_t format[20], encodings[4 + 4 * MAX_ENCODINGS];

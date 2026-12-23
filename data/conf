@@ -3,6 +3,14 @@
 
 GEOM=1920x1080
 
+# Desktop to run: the name of a file in /usr/share/wayland-sessions or /usr/share/xsessions, without the extension.
+# By default labwc or sway if wayvnc is installed, else the first X11 one if Xvnc (TigerVNC) is installed.
+# Users can also set it, and VNC, in ~/.config/wlvnc.
+#SESSION=xfce
+
+# Command to run instead of wayvnc in Wayland desktops. Must listen on the unix socket $SOCKET, without password.
+#VNC='w0vncserver -rfbunixpath "$SOCKET" -rfbport -1 -SecurityTypes None -AlwaysShared'
+
 # Accounts to list: names, and/or "auto" for local ones and those who already logged in.
 # Anyone able to connect will see them, even without logging in.
 USERS=none

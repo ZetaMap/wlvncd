@@ -171,12 +171,12 @@ void negotiate(bool isLocal) {
 // region messages
 
 /**
- * The relay must know where each message of wayvnc ends, so only what it understands is requested.
+ * The relay must know where each message of the session ends, so only what it understands is requested.
  * Others are mostly extensions that need a state in both sides, and it would be lost between two sessions.
  */
 static bool isRelayable(int encoding) {
   switch (encoding) {
-    case ENC_RAW: case ENC_COPY: case ENC_TIGHT:
+    case ENC_RAW: case ENC_COPY: case ENC_TIGHT: case ENC_LAST_RECT:
     case ENC_CURSOR: case ENC_DESKTOP_SIZE: case ENC_EXT_DESKTOP_SIZE: case ENC_QEMU_KEY: case ENC_EXT_CLIPBOARD:
       return true;
     default:
