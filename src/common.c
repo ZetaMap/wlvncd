@@ -5,6 +5,8 @@
 #include <string.h>
 #include <sys/socket.h>
 
+#include <glib.h>
+
 #include "wlvncd.h"
 
 
@@ -68,18 +70,17 @@ int duration(const char *name, const char *value) {
   return -1;
 }
 
-bool isChoice(const char *name, const char *value) {
-  const char *list = setting(name);
-  size_t length = strlen(value);
-  while (list && *list && length) {
-    size_t size = strcspn(list, " ");
-    if (size == length && !strncmp(list, value, size)) return true;
-    list += size;
-    list += strspn(list, " ");
-  }
-  return false;
+char **settingList(const char *name) {
+  const char *value = setting(name);
+  char **list;
+  return value && g_shell_parse_argv(value, NULL, &list, NULL) ? list : g_new0(char*, 1);
 }
 
-void localeName(char *to, size_t size, const char *language) {
-  snprintf(to, size, "%s%s", language, strchr(language, '.') ? "" : ".UTF-8");
+bool isChoice(const char *name, const char *value) {
+  g_auto(GStrv) list = settingList(name);
+  return g_strv_contains((const char* const*)list, value);
+}
+
+char *localeName(const char *language) {
+  return g_strconcat(language, strchr(language, '.') ? NULL : ".UTF-8", NULL);
 }

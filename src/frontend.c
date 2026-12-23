@@ -8,9 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
-#include <sys/param.h>
 #include <sys/sendfile.h>
-#include <time.h>
 #include <unistd.h>
 
 #include <glib.h>
@@ -44,19 +42,14 @@ static int64_t lastInput; //ms
 // region client
 
 /** In milliseconds, and not affected by changes of the system clock. */
-static int64_t now(void) {
-  struct timespec time;
-  clock_gettime(CLOCK_MONOTONIC, &time);
-  return time.tv_sec * 1000LL + time.tv_nsec / 1000000;
-}
+static int64_t now(void) { return g_get_monotonic_time() / 1000; }
 
 /** LibVNCServer only opens it when needed, but the privileges will be dropped before. */
 static char *keepReadable(const char *path) {
-  char *copy;
   int file = open(path, O_RDONLY | O_CLOEXEC), memory = memfd_create(path, MFD_CLOEXEC);
   if (file < 0 || sendfile(memory, file, NULL, 1 << 20) < 0) perror(path);
   close(file);
-  return asprintf(&copy, "/proc/self/fd/%d", memory) < 0 ? NULL : copy;
+  return g_strdup_printf("/proc/self/fd/%d", memory);
 }
 
 /** LibVNCServer has encryption for WebSockets, but not the one of clients like TigerVNC. */
