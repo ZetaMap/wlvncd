@@ -1,11 +1,12 @@
 PREFIX ?= /usr/local
 CFLAGS ?= -O2 -g
-VERSION ?= 0.1.0
+VERSION ?= 0.2.0
 ARCH ?= $(patsubst aarch64,arm64,$(patsubst x86_64,amd64,$(shell uname -m)))
 
-LIBS := pangocairo openssl xkbcommon
+LIBS := pangocairo libvncserver libvncclient xkbcommon
 override CFLAGS += -std=gnu17 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
-override CPPFLAGS += -DPREFIX='"$(PREFIX)"' -Isrc $(shell pkg-config --cflags $(LIBS))
+override CPPFLAGS += -DPREFIX='"$(PREFIX)"' -Isrc $(shell pkg-config --cflags $(LIBS)) \
+  $(shell pkg-config --atleast-version=0.9.15 libvncclient && echo -DHAS_UTF8_CLIPBOARD)
 override LDLIBS += $(shell pkg-config --libs $(LIBS)) -lpam
 
 SOURCES := $(wildcard src/*.c)
@@ -37,7 +38,7 @@ deb rpm archlinux:
 # The frontend alone, with sanitizers. Python plays the client, the manager and wayvnc, so neither root nor systemd is
 # needed.
 build/frontend-test: $(FILES) | build
-	printf '#include "wlvncd.h"\nint main(void) { serve(3, true); }' | $(CC) $(CPPFLAGS) $(CFLAGS) \
+	printf '#include "wlvncd.h"\nint main(void) { initServer(); serve(3, true); }' | $(CC) $(CPPFLAGS) $(CFLAGS) \
 		-fsanitize=address,undefined -fno-sanitize-recover=all $(filter-out src/manager.c, $(SOURCES)) -xc - -o $@ $(LDLIBS)
 
 check: all build/frontend-test

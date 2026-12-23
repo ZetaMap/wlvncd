@@ -1,229 +1,40 @@
 #define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/param.h>
-#include <sys/socket.h>
+#include <sys/sendfile.h>
 #include <time.h>
 #include <unistd.h>
 
+#include <glib.h>
+#include <rfb/rfbclient.h>
+
 #include "wlvncd.h"
 
-enum { UPDATE = 0, BELL = 2, SERVER_CUT_TEXT = 3 };
-enum { TIGHT_FILTER = 4, TIGHT_FILL = 8, TIGHT_JPEG = 9, TIGHT_RESET_ALL = 0xf };
+/** Pixels are the same as for Cairo and most compositors, to not have to convert them. */
+enum { RED_SHIFT = 16, GREEN_SHIFT = 8, BLUE_SHIFT = 0 };
+enum { SEC_VENCRYPT = 19 };
 
-/** The rectangle being received. Only sent once complete, so the client never sees a truncated one. */
-static struct buffer rect;
+/** Exported by LibVNCServer but not in its headers, because it only uses it for WebSockets. */
+int rfbssl_init(rfbClientPtr client);
+
+rfbScreenInfoPtr screen;
+static rfbClientPtr client;
+/** The VNC server of the user, seen from its client. `NULL` when the login screen is visible. */
+static rfbClient *session;
+/** Waiting for the manager after a session. */
+static bool isLeaving;
+static int64_t lastInput; //ms
 
 
-// region parsing
-
-/** Receives more of the current rectangle. @return `false` if the session ended. */
-static bool receive(int session, size_t size) {
-  uint8_t *to = append(&rect, size);
-  return !size || recv(session, to, size, MSG_WAITALL) == (ssize_t)size;
-}
-
-/** Tight doesn't send the unused byte of pixels, in the most common format. */
-static int tightPixelSize(void) {
-  static const uint8_t max[] = {0, 255, 0, 255, 0, 255};
-  bool isPacked = client.format[4] == 32 && client.format[5] == 24 && !memcmp(client.format + 8, max, sizeof max);
-  return isPacked ? 3 : pixelSize();
-}
-
-/** The length takes one to three bytes, the high bit tells if there is another one. */
-static bool receiveTightData(int session) {
-  size_t length = 0;
-  for (int i=0; i<3; i++) {
-    if (!receive(session, 1)) return false;
-    uint8_t byte = rect.data[rect.size - 1];
-    length |= (size_t)(i < 2 ? byte & 0x7f : byte) << 7 * i;
-    if (!(byte & 0x80)) break;
-  }
-  return receive(session, length);
-}
-
-static bool receiveTight(int session, int width, int height) {
-  if (!receive(session, 1)) return false;
-  int control = rect.data[rect.size - 1] >> 4;
-  if (control == TIGHT_FILL) return receive(session, tightPixelSize());
-  if (control == TIGHT_JPEG) return receiveTightData(session);
-  if (control > TIGHT_JPEG) exit(1);
-
-  size_t size = (size_t)width * height * tightPixelSize();
-  if (control & TIGHT_FILTER) {
-    if (!receive(session, 1)) return false;
-    if (rect.data[rect.size - 1] == 1) { // Palette
-      if (!receive(session, 1)) return false;
-      int count = rect.data[rect.size - 1] + 1;
-      if (!receive(session, count * tightPixelSize())) return false;
-      size = (size_t)(count == 2 ? (width + 7) / 8 : width) * height;
-    }
-  }
-  // Not worth to compress
-  return size < 12 ? receive(session, size) : receiveTightData(session);
-}
-
-static bool receiveRect(int session) {
-  rect.size = 0;
-  if (!receive(session, 12)) return false;
-  int y = u16(rect.data + 2), width = u16(rect.data + 4), height = u16(rect.data + 6);
-  int encoding = u32(rect.data + 8);
-
-  switch (encoding) {
-    case ENC_RAW: return receive(session, (size_t)width * height * pixelSize());
-    case ENC_COPY: return receive(session, 4);
-    case ENC_TIGHT: return receiveTight(session, width, height);
-    case ENC_ZRLE: return receive(session, 4) && receive(session, u32(rect.data + 12));
-    case ENC_CURSOR: return receive(session, (size_t)width * height * pixelSize() + (width + 7) / 8 * height);
-    case ENC_QEMU_KEY: case ENC_LAST_RECT: return true;
-
-    case ENC_EXT_DESKTOP_SIZE:
-      if (!receive(session, 4) || !receive(session, 16 * rect.data[12])) return false;
-      if (y != 0) return true; // The request of a client was refused
-      // fall through
-    case ENC_DESKTOP_SIZE:
-      client.screenW = width;
-      client.screenH = height;
-      return true;
-
-    default:
-      fprintf(stderr, "Unexpected encoding from the session: %d\n", encoding);
-      exit(1);
-  }
-}
-
-// end region
-// region end of session
-
-/**
- * Tight uses four zlib streams that live as long as the connection, but the next session will start with new ones.
- * Fortunately, each rectangle can ask to reset them, so send a small one that does nothing else.
- * It's also used to replace the rectangles that were announced but will never come.
- */
-static void sendReset(int count) {
-  uint8_t data[32];
-  while (count-- > 0) {
-    uint8_t *to = putRect(data, 0, 0, 1, 1, client.tight ? ENC_TIGHT : ENC_RAW);
-    if (client.tight) *to++ = TIGHT_FILL << 4 | TIGHT_RESET_ALL;
-    to = putPixel(to, 0);
-    if (client.tight) to -= pixelSize() - tightPixelSize(); // It's black, so we can cut anywhere
-    writeClient(data, to - data);
-  }
-}
-
-/** Instead of the number of rectangles, when the server doesn't know it yet. */
-enum { UNTIL_LAST_RECT = 0xffff };
-
-static bool endSession(int missing) {
-  if (missing == 0) {
-    writeClient((uint8_t[]){UPDATE, 0, 0, 1}, 4);
-    missing = 1;
-  }
-  sendReset(missing == UNTIL_LAST_RECT ? 1 : missing);
-  if (missing == UNTIL_LAST_RECT) {
-    uint8_t last[12];
-    putRect(last, 0, 0, 0, 0, ENC_LAST_RECT);
-    writeClient(last, sizeof last);
-  }
-  // Same problem with ZRLE, but without solution. Also give up if the session was too small for the login screen.
-  if (client.zrle || client.screenW < PANEL_W || client.screenH < PANEL_H) closeClient();
-  return false;
-}
-
-static void leaveSession(void) { endSession(0); }
-
-// end region
-// region relay
-
-static void sendTo(int session, const void *from, size_t size) {
-  send(session, from, size, MSG_NOSIGNAL); // If it fails, the next reception will too
-}
-
-/** Same handshake as `negotiate`, but as a client. */
-static bool startRelay(int session) {
-  rect.size = 0;
-  if (!receive(session, 12)) return false;
-  sendTo(session, "RFB 003.008\n", 12);
-  if (!receive(session, 1) || !receive(session, rect.data[12])) return false;
-  sendTo(session, (uint8_t[]){SEC_NONE}, 1); // Only protected by the permissions of the directory
-  rect.size = 0;
-  if (!receive(session, 4) || u32(rect.data)) return false;
-  sendTo(session, "\1", 1); // Shared, to not kick other clients of the session
-
-  rect.size = 0;
-  if (!receive(session, 24)) return false;
-  int width = u16(rect.data), height = u16(rect.data + 2);
-  if (!receive(session, u32(rect.data + 20))) return false; // Name
-
-  sendTo(session, client.format, sizeof client.format);
-  sendTo(session, client.encodings, 4 + 4 * u16(client.encodings + 2));
-
-  if (width != client.screenW || height != client.screenH) {
-    if (!client.resizable) {
-      fprintf(stderr, "The client cannot be resized to %dx%d\n", width, height);
-      exit(1);
-    }
-    uint8_t data[16] = {UPDATE, 0, 0, 1};
-    putRect(data + 4, 0, 0, width, height, ENC_DESKTOP_SIZE);
-    writeClient(data, sizeof data);
-    client.screenW = width;
-    client.screenH = height;
-  }
-
-  // The client's last request was for the login screen, so ask a full image for it
-  uint8_t request[] = {UPDATE_REQUEST, 0, 0, 0, 0, 0, width >> 8, width, height >> 8, height};
-  sendTo(session, request, sizeof request);
-  return true;
-}
-
-static void relayToSession(int session, const uint8_t *message, size_t size) {
-  if (message[0] == SET_ENCODINGS) sendTo(session, client.encodings, 4 + 4 * u16(client.encodings + 2));
-  else sendTo(session, message, size);
-}
-
-static bool relayToClient(int session) {
-  rect.size = 0;
-  if (!receive(session, 1)) return endSession(0);
-
-  switch (rect.data[0]) {
-    case UPDATE: {
-      if (!receive(session, 3)) return endSession(0);
-      int count = u16(rect.data + 2);
-      writeClient(rect.data, 4);
-      for (int i=0; i<count; i++) {
-        if (!receiveRect(session)) return endSession(count == UNTIL_LAST_RECT ? count : count - i);
-        writeClient(rect.data, rect.size);
-        if ((int)u32(rect.data + 8) == ENC_LAST_RECT) break;
-      }
-      client.waiting = client.refresh = false;
-      return true;
-    }
-
-    case BELL:
-      writeClient(rect.data, 1);
-      return true;
-
-    case SERVER_CUT_TEXT: {
-      if (!receive(session, 7)) return endSession(0);
-      int64_t length = (int32_t)u32(rect.data + 4);
-      if (!receive(session, llabs(length))) return endSession(0);
-      writeClient(rect.data, rect.size);
-      return true;
-    }
-
-    default:
-      fprintf(stderr, "Unexpected message from the session: %d\n", rect.data[0]);
-      exit(1);
-  }
-}
-
-// end region
-// region main loop
-
-static bool isInput(uint8_t type) { return type == KEY_EVENT || type == POINTER_EVENT || type == QEMU_EVENT; }
+// region client
 
 /** In milliseconds, and not affected by changes of the system clock. */
 static int64_t now(void) {
@@ -232,42 +43,240 @@ static int64_t now(void) {
   return time.tv_sec * 1000LL + time.tv_nsec / 1000000;
 }
 
+/** LibVNCServer only opens it when needed, but the privileges will be dropped before. */
+static char *keepReadable(const char *path) {
+  char *copy;
+  int file = open(path, O_RDONLY | O_CLOEXEC), memory = memfd_create(path, MFD_CLOEXEC);
+  if (file < 0 || sendfile(memory, file, NULL, 1 << 20) < 0) perror(path);
+  close(file);
+  return asprintf(&copy, "/proc/self/fd/%d", memory) < 0 ? NULL : copy;
+}
+
+/** LibVNCServer has encryption for WebSockets, but not the one of clients like TigerVNC. */
+static void useVeNCrypt(rfbClientPtr client) {
+  char version[2], type[4];
+  if (rfbWriteExact(client, "\0\2", 2) > 0 && rfbReadExact(client, version, 2) > 0 &&
+      rfbWriteExact(client, "\0\1\0\0\1\4", 6) > 0 && rfbReadExact(client, type, 4) > 0 && // Only X509None
+      !memcmp(type, "\0\0\1\4", 4) && rfbWriteExact(client, "\1", 1) > 0 && rfbssl_init(client) >= 0 &&
+      rfbWriteExact(client, "\0\0\0\0", 4) > 0) client->state = RFB_INITIALISATION;
+  else rfbCloseClient(client);
+}
+
+static void handleKey(bool isDown, uint32_t key, uint32_t code) {
+  lastInput = now();
+  if (session) {
+    if (!code || !SendExtendedKeyEvent(session, key, code, isDown)) SendKeyEvent(session, key, isDown);
+  } else if (isDown && !isLeaving) greeterKey(key);
+}
+
+static void onKey(rfbBool isDown, rfbKeySym key, rfbClientPtr client) { handleKey(isDown, key, 0); }
+
+static void onPointer(int buttons, int x, int y, rfbClientPtr client) {
+  lastInput = now();
+  if (session) SendPointerEvent(session, x, y, buttons);
+  else if (!isLeaving) greeterPointer(x, y, buttons);
+  rfbDefaultPtrAddEvent(buttons, x, y, client);
+}
+
+/** Clients and servers send Latin-1 or UTF-8, some with a null byte at the end and Windows line endings. */
+static char *toUTF8(const char *text, int length) {
+  g_autofree char *copy = g_malloc(length + 1);
+  int size = 0;
+  for (int i=0; i<length && text[i]; i++) {
+    if (text[i] != '\r') copy[size++] = text[i];
+  }
+  copy[size] = 0;
+  return g_utf8_validate(copy, size, NULL) ? g_steal_pointer(&copy) :
+                                             g_convert(copy, size, "UTF-8", "ISO-8859-1", NULL, NULL, NULL);
+}
+
+static char *toLatin1(const char *text) {
+  return g_convert_with_fallback(text, -1, "ISO-8859-1", "UTF-8", "?", NULL, NULL, NULL);
+}
+
+static void onClipboard(char *text, int length, rfbClientPtr client) {
+  if (!session) return;
+  g_autofree char *utf8 = toUTF8(text, length);
+#ifdef HAS_UTF8_CLIPBOARD
+  if (SendClientCutTextUTF8(session, utf8, strlen(utf8))) return;
+#endif
+  // The original protocol only has Latin-1, but wayvnc didn't convert it for a long time
+  g_autofree char *latin1 = strcmp(session->desktopName, "WayVNC") ? toLatin1(utf8) : g_steal_pointer(&utf8);
+  SendClientCutText(session, latin1, strlen(latin1));
+}
+
+static int onResize(int width, int height, int count, struct rfbExtDesktopScreen *_, rfbClientPtr client) {
+  return session && SendExtDesktopSize(session, width, height) ? rfbExtDesktopSize_Success :
+                                                                 rfbExtDesktopSize_ResizeProhibited;
+}
+
+/** Physical keys, so the layout is the one of the session and not the one of the client. */
+static rfbBool enableKeyCodes(rfbClientPtr client, void **data, int encoding) {
+  static const uint8_t update[] = {rfbFramebufferUpdate, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xfe, 0xfe};
+  return rfbWriteExact(client, (const char*)update, sizeof update) > 0;
+}
+
+static rfbBool onKeyCode(rfbClientPtr client, void *data, const rfbClientToServerMsg *message) {
+  rfbQemuExtendedKeyEventMsg event;
+  if (message->type != rfbQemuEvent || rfbReadExact(client, (char*)&event + 1, sizeof event - 1) <= 0) return FALSE;
+  handleKey(ntohs(event.down), ntohl(event.keysym), ntohl(event.keycode));
+  return TRUE;
+}
+
+static void onGone(rfbClientPtr client) { exit(0); }
+
+void setSize(int width, int height) {
+  char *old = screen->frameBuffer;
+  rfbNewFramebuffer(screen, calloc(width * height, 4), width, height, 8, 3, 4);
+  screen->serverFormat.redShift = RED_SHIFT;
+  screen->serverFormat.blueShift = BLUE_SHIFT;
+  if (client) rfbSetTranslateFunction(client);
+  free(old);
+}
+
+void initServer(void) {
+  int width = 1920, height = 1080;
+  const char *geometry = setting("GEOM");
+  if (geometry) sscanf(geometry, "%dx%d", &width, &height);
+
+  rfbLogEnable(FALSE);
+  rfbEnableClientLogging = FALSE;
+  screen = rfbGetScreen(NULL, NULL, width, height, 8, 3, 4);
+  screen->sslcertfile = keepReadable("/etc/wlvnc/cert.pem");
+  screen->sslkeyfile = keepReadable("/etc/wlvnc/key.pem");
+  screen->deferUpdateTime = screen->deferPtrUpdateTime = 0;
+  screen->cursor = NULL;
+  static char name[65];
+  gethostname(name, sizeof name - 1);
+  screen->desktopName = name;
+  screen->kbdAddEvent = onKey;
+  screen->ptrAddEvent = onPointer;
+  screen->setXCutText = screen->setXCutTextUTF8 = onClipboard;
+  screen->setDesktopSizeHook = onResize;
+  setSize(width, height);
+
+  static int encodings[] = {rfbEncodingQemuExtendedKeyEvent, 0};
+  static rfbProtocolExtension keyCodes = {.pseudoEncodings = encodings, .enablePseudoEncoding = enableKeyCodes,
+                                          .handleMessage = onKeyCode};
+  static rfbSecurityHandler veNCrypt = {SEC_VENCRYPT, useVeNCrypt, NULL};
+  rfbRegisterProtocolExtension(&keyCodes);
+  rfbRegisterSecurityHandler(&veNCrypt);
+}
+
+// end region
+// region session
+
+static rfbBool onSize(rfbClient *session) {
+  if (session->width != screen->width || session->height != screen->height) setSize(session->width, session->height);
+  session->frameBuffer = (uint8_t*)screen->frameBuffer;
+  return TRUE;
+}
+
+static void onUpdate(rfbClient *session, int x, int y, int width, int height) {
+  rfbMarkRectAsModified(screen, x, y, x + width, y + height);
+}
+
+static void onText(rfbClient *session, const char *text, int length) {
+  g_autofree char *utf8 = toUTF8(text, length);
+  if (client->enableExtendedClipboard) {
+    rfbSendServerCutTextUTF8(screen, utf8, strlen(utf8), NULL, 0); // Its fallback has the wrong length
+    return;
+  }
+  g_autofree char *latin1 = toLatin1(utf8);
+  rfbSendServerCutText(screen, latin1, strlen(latin1));
+}
+
+static void onCursor(rfbClient *session, int x, int y, int width, int height, int pixelSize) {
+  rfbCursorPtr cursor = calloc(1, sizeof *cursor);
+  cursor->cleanup = cursor->cleanupMask = cursor->cleanupRichSource = TRUE;
+  cursor->xhot = x;
+  cursor->yhot = y;
+  cursor->width = width;
+  cursor->height = height;
+  cursor->richSource = memcpy(malloc(width * height * pixelSize + 1), session->rcSource, width * height * pixelSize);
+  int stride = (width + 7) / 8;
+  cursor->mask = calloc(stride * height + 1, 1);
+  for (int i=0; i<width*height; i++) {
+    if (session->rcMask[i]) cursor->mask[i / width * stride + i % width / 8] |= 0x80 >> i % width % 8;
+  }
+  rfbSetCursor(screen, cursor);
+}
+
+static void closeSession(void) {
+  rfbClientCleanup(session);
+  session = NULL;
+  rfbSetCursor(screen, NULL);
+}
+
+static bool openSession(int socket) {
+  session = rfbGetClient(8, 3, 4);
+  session->sock = socket;
+  session->format.redShift = RED_SHIFT;
+  session->format.greenShift = GREEN_SHIFT;
+  session->format.blueShift = BLUE_SHIFT;
+  // Compression would be useless here, and must be done again for the client
+  session->appData.encodingsString = "copyrect raw";
+  session->appData.useRemoteCursor = TRUE;
+  session->canHandleNewFBSize = TRUE;
+  session->MallocFrameBuffer = onSize;
+  session->GotFrameBufferUpdate = onUpdate;
+  session->GotCursorShape = onCursor;
+  session->GotXCutText = onText;
+#ifdef HAS_UTF8_CLIPBOARD
+  session->GotXCutTextUTF8 = onText;
+#endif
+
+  if (InitialiseRFBConnection(session)) {
+    session->width = session->updateRect.w = session->si.framebufferWidth;
+    session->height = session->updateRect.h = session->si.framebufferHeight;
+    session->updateRect.x = session->updateRect.y = 0;
+    if (onSize(session) && SetFormatAndEncodings(session) &&
+        SendFramebufferUpdateRequest(session, 0, 0, session->width, session->height, FALSE)) return true;
+  }
+  closeSession();
+  return false;
+}
+
+static bool readSession(void) {
+  do {
+    if (!HandleRFBServerMessage(session)) return false;
+  } while (session->buffered > 0);
+  return true;
+}
+
+// end region
+// region main loop
+
 _Noreturn void serve(int manager, bool isLocal) {
-  int session = -1;
-  int64_t started = 0, lastInput = 0, idleTimeout = 0; //ms
-  /** Waiting for the manager after a session. */
-  bool isLeaving = false, isIdle = false;
+  int64_t started = 0, idleTimeout = 0; //ms
+  bool isIdle = false;
   int loginTimeout = MAX(0, duration("LOGIN_TIMEOUT", setting("LOGIN_TIMEOUT")));
   alarm(loginTimeout); // Kills the process if not logged in at time
-  negotiate(isLocal);
+  signal(SIGPIPE, SIG_IGN);
+
+  client = rfbNewClient(screen, STDIN_FILENO);
+  if (!client) exit(0);
+  client->clientGoneHook = onGone;
+  // Without encryption, only propose the password of VNC, and never accept it
+  if (!isLocal && !client->sslctx) screen->authPasswdData = "";
   initGreeter(manager);
   startGreeter(false);
 
   while (true) {
+    rfbUpdateClient(client);
+    if (client->sock == RFB_INVALID_SOCKET) exit(0);
+
     // Negative descriptors are ignored by poll()
-    struct pollfd sources[] = {{STDIN_FILENO, POLLIN, 0}, {manager, POLLIN, 0}, {session, POLLIN, 0}};
-    bool isBuffered = isClientBuffered(), hasEnded = false;
-    int timeout = -1;
-    if (session >= 0 && idleTimeout > 0) timeout = MIN(INT_MAX, MAX(0, lastInput + idleTimeout - now()));
-    if (poll(sources, 3, isBuffered ? 0 : timeout) < 0) exit(1);
+    int sessionSocket = session ? session->sock : -1;
+    struct pollfd sources[] = {{manager, POLLIN, 0}, {sessionSocket, POLLIN, 0}, {client->sock, POLLIN, 0}};
+    int timeout = session && idleTimeout > 0 ? MIN(INT_MAX, MAX(0, lastInput + idleTimeout - now())) : -1;
+    if (poll(sources, 3, timeout) < 0) exit(1);
+    if (sources[2].revents) rfbCheckFds(screen, 0);
 
-    if (isBuffered || sources[0].revents) {
-      size_t size;
-      const uint8_t *message = readClientMessage(&size);
-      if (message && isInput(*message)) lastInput = now();
-      if (message && session >= 0) relayToSession(session, message, size);
-      else if (message && !isLeaving) greeterClientMessage(message);
-    }
-
-    // Before, because a session can always have something to display
-    if (session >= 0 && idleTimeout > 0 && now() - lastInput >= idleTimeout) {
-      leaveSession();
-      hasEnded = isIdle = true;
-    } else if (sources[2].revents) hasEnded = !relayToClient(session);
-
-    if (hasEnded) {
-      close(session);
-      session = -1;
+    bool isExpired = session && idleTimeout > 0 && now() - lastInput >= idleTimeout;
+    if (isExpired || (sources[1].revents && !readSession())) {
+      closeSession();
+      isIdle = isExpired;
       isLeaving = true;
       alarm(loginTimeout);
       // Let a chance to find it back, except if it fails in loop
@@ -275,25 +284,26 @@ _Noreturn void serve(int manager, bool isLocal) {
       sendMessage(manager, &(struct message){.type = canResume ? MSG_RESUME : MSG_LEAVE}, -1);
     }
 
-    if (sources[1].revents) {
+    if (sources[0].revents) {
       struct message message;
       int fd;
-      if (!receiveMessage(manager, &message, &fd)) closeClient();
+      if (!receiveMessage(manager, &message, &fd)) {
+        rfbCloseClient(client);
+        exit(0);
+      }
       if (message.type == MSG_SESSION && fd >= 0) {
-        isLeaving = !startRelay(fd);
-        if (isLeaving) {
-          close(fd);
-          sendMessage(manager, &(struct message){.type = MSG_LEAVE}, -1);
-        } else {
+        isLeaving = !openSession(fd);
+        if (isLeaving) sendMessage(manager, &(struct message){.type = MSG_LEAVE}, -1);
+        else {
           alarm(0);
-          session = fd;
           idleTimeout = message.value * 1000LL;
           started = lastInput = now();
         }
       } else if (isLeaving && message.type == MSG_READY) {
+        isLeaving = false;
         startGreeter(isIdle);
-        isLeaving = isIdle = false;
-      } else greeterManagerMessage(&message);
+        isIdle = false;
+      } else greeterMessage(&message);
       explicit_bzero(&message, sizeof message);
     }
   }

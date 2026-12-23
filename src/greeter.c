@@ -11,11 +11,11 @@
 
 #include "wlvncd.h"
 
-enum { ROW_TOP = 62, ROW_H = 46, ROWS = 5, BAR_H = 38, BACK_W = 240 };
+enum { ROW_TOP = 62, ROW_H = 46, ROWS = 5, BAR_H = 38 };
 enum { MAX_USERS = 64, MAX_CHOICES = 16 };
 enum { CLICK = 1, WHEEL_UP = 8, WHEEL_DOWN = 16 };
 /** Buttons of the bottom bar, bound to F1, F2 and F3. */
-enum { LAYOUT, LANGUAGE, THEME, OPTIONS };
+enum { LAYOUT, LANGUAGE, THEME, OPTIONS, BUTTON_W = 78, BUTTONS_X = PANEL_W - 14 - OPTIONS * BUTTON_W };
 /** Order matters, custom themes are defined like this. */
 enum { BACKGROUND, PANEL, FIELD, TEXT, DIM, ACCENT, WARN, SELECTED, TRACK, COLORS };
 
@@ -30,17 +30,12 @@ static cairo_t *cairo;
 static PangoLayout *pango;
 static PangoFontDescription *font;
 
-/** What is drawn, and what the client currently displays. */
-static uint32_t panel[PANEL_H][PANEL_W], displayed[PANEL_H][PANEL_W];
-static uint8_t out[sizeof panel + 64];
-
 
 // region screen
 
 /** `dark` if `NULL`. */
 static void setTheme(const char *value) {
   memcpy(colors, themes[value && !strcmp(value, "light")], sizeof colors);
-  client.refresh = true;
   if (!value || !strchr(value, ',')) return;
 
   // Custom theme. The missing colors are those of the dark one.
@@ -50,67 +45,21 @@ static void setTheme(const char *value) {
   }
 }
 
+/** Cairo draws directly in the image that LibVNCServer sends. */
 static void initScreen(void) {
+  if (screen->width < PANEL_W || screen->height < PANEL_H) setSize(1280, 720);
+  int stride = screen->width * 4;
+  char *panel = screen->frameBuffer + (screen->height - PANEL_H) / 2 * stride + (screen->width - PANEL_W) / 2 * 4;
   cairo_surface_t *surface = cairo_image_surface_create_for_data((uint8_t*)panel, CAIRO_FORMAT_RGB24, PANEL_W, PANEL_H,
-                                                                 sizeof *panel);
+                                                                 stride);
+  if (cairo) {
+    g_object_unref(pango);
+    cairo_destroy(cairo);
+  }
   cairo = cairo_create(surface);
+  cairo_surface_destroy(surface);
   pango = pango_cairo_create_layout(cairo);
-  font = pango_font_description_from_string("sans-serif");
-  setTheme(NULL);
-}
-
-/**
- * Only sends Raw and RRE rectangles because they are stateless. Tight and ZRLE use zlib streams living as long as the
- * connection, that the session must find untouched.
- */
-static uint8_t *putBackground(uint8_t *to) {
-  if (client.rre) {
-    // Without any sub-rectangle, this is just a color: 20 bytes instead of 8MB
-    to = putRect(to, 0, 0, client.screenW, client.screenH, ENC_RRE);
-    to = mempcpy(to, "\0\0\0", 4);
-    return putPixel(to, colors[BACKGROUND]);
-  }
-
-  to = putRect(to, 0, 0, client.screenW, client.screenH, ENC_RAW);
-  writeClient(out, to - out);
-  to = out;
-  for (int x=0; x<client.screenW; x++) to = putPixel(to, colors[BACKGROUND]);
-  for (int y=0; y<client.screenH; y++) writeClient(out, to - out);
-  return out;
-}
-
-/** Sends what changed since the last time, but only if the client is waiting for an update. */
-static void flushPanel(void) {
-  if (!client.waiting) return;
-
-  // Find the smallest area containing all changes. Usually just one character.
-  int left = PANEL_W, right = 0, top = PANEL_H, bottom = 0;
-  for (int y=0; y<PANEL_H; y++) {
-    int start = 0, end = PANEL_W;
-    if (!client.refresh) {
-      if (!memcmp(panel[y], displayed[y], sizeof *panel)) continue;
-      while (panel[y][start] == displayed[y][start]) start++;
-      while (panel[y][end - 1] == displayed[y][end - 1]) end--;
-    }
-    left = MIN(left, start);
-    right = MAX(right, end);
-    top = MIN(top, y);
-    bottom = y + 1;
-  }
-  if (bottom == 0) return; // The request stays valid for the next change
-
-  int panelX = (client.screenW - PANEL_W) / 2, panelY = (client.screenH - PANEL_H) / 2;
-  uint8_t header[] = {0, 0, 0, client.refresh ? 2 : 1};
-  uint8_t *to = mempcpy(out, header, sizeof header);
-  if (client.refresh) to = putBackground(to);
-  to = putRect(to, panelX + left, panelY + top, right - left, bottom - top, ENC_RAW);
-  for (int y=top; y<bottom; y++) {
-    for (int x=left; x<right; x++) to = putPixel(to, panel[y][x]);
-  }
-  writeClient(out, to - out);
-
-  memcpy(displayed, panel, sizeof panel);
-  client.waiting = client.refresh = false;
+  rfbFillRect(screen, 0, 0, screen->width, screen->height, colors[BACKGROUND]);
 }
 
 // end region
@@ -127,37 +76,24 @@ static void fillRect(double x, double y, double w, double h, uint32_t color) {
   cairo_fill(cairo);
 }
 
-/** Clockwise from the top. A circle with `2 * G_PI`. */
-static void fillArc(double x, double y, double radius, double angle, uint32_t color) {
-  setColor(color);
-  cairo_arc(cairo, x, y, radius, -G_PI_2, angle - G_PI_2);
-  cairo_fill(cairo);
-}
+/** How to handle a text larger than its area. `TYPED` keeps the end visible, for what is being typed. */
+enum { WRAP, LINE, CENTERED, TYPED };
 
-static void setText(int size, const char *text) {
+/** @return the size of the text. */
+static PangoRectangle drawText(int x, int y, int width, int mode, int size, uint32_t color, const char *text) {
+  PangoRectangle area;
   pango_font_description_set_absolute_size(font, size * PANGO_SCALE);
   pango_layout_set_font_description(pango, font);
-  pango_layout_set_width(pango, -1);
+  pango_layout_set_width(pango, width * PANGO_SCALE);
+  pango_layout_set_alignment(pango, mode == CENTERED ? PANGO_ALIGN_CENTER : PANGO_ALIGN_LEFT);
+  pango_layout_set_ellipsize(pango, mode == WRAP ? PANGO_ELLIPSIZE_NONE : mode == TYPED ? PANGO_ELLIPSIZE_START :
+                                                                                          PANGO_ELLIPSIZE_END);
   pango_layout_set_text(pango, text, -1);
-}
-
-static int textWidth(int size, const char *text) {
-  int width;
-  setText(size, text);
-  pango_layout_get_pixel_size(pango, &width, NULL);
-  return width;
-}
-
-/** @param width where to wrap lines, or `0`. @return the text height. */
-static int drawText(int x, int y, int width, int size, uint32_t color, const char *text) {
-  int height;
-  setText(size, text);
-  if (width) pango_layout_set_width(pango, width * PANGO_SCALE);
-  pango_layout_get_pixel_size(pango, NULL, &height);
+  pango_layout_get_pixel_extents(pango, NULL, &area);
   setColor(color);
   cairo_move_to(cairo, x, y);
   pango_cairo_show_layout(cairo, pango);
-  return height;
+  return area;
 }
 
 // end region
@@ -189,7 +125,7 @@ static bool isFromList;
 
 static struct { char name[128], fullName[96], layout[32], language[32]; unsigned id; } users[MAX_USERS];
 static int userCount, top, selection;
-static struct { const char *choices[MAX_CHOICES]; int count, selected, x, width; bool touched; } options[OPTIONS];
+static struct { const char *choices[MAX_CHOICES]; int count, selected; bool touched; } options[OPTIONS];
 /** Text typed before its question. Either while waiting for a slow PAM module, or a name that is not in the list. */
 static struct { uint32_t keys[64]; int count; } early;
 /** Position is relative to the panel. `pressed` only contains the new ones. */
@@ -204,7 +140,10 @@ static const char *selected(int option) {
 
 static void apply(int option) {
   // The layout only concerns the session. Here, the client already sends characters and not physical keys.
-  if (option == THEME) setTheme(selected(option));
+  if (option == THEME) {
+    setTheme(selected(option));
+    initScreen();
+  }
   if (option != LANGUAGE) return;
 
   const char *name = selected(option), *system = getenv("LANG");
@@ -242,9 +181,7 @@ static bool isMouseInBar(void) {
 static int toggleOption(uint32_t key) {
   int option = key >= XKB_KEY_F1 && key < XKB_KEY_F1 + OPTIONS ? (int)(key - XKB_KEY_F1) : -1;
   if (mouse.pressed & CLICK && isMouseInBar()) {
-    for (int i=0; i<OPTIONS; i++) {
-      if (mouse.x >= options[i].x && mouse.x < options[i].x + options[i].width) option = i;
-    }
+    if (mouse.x >= BUTTONS_X) option = MIN((mouse.x - BUTTONS_X) / BUTTON_W, OPTIONS - 1);
   }
   if (option < 0 || options[option].count < 2) return -1;
 
@@ -257,52 +194,39 @@ static int toggleOption(uint32_t key) {
 // end region
 // region login screen
 
-/** Buttons are placed from right to left, and only visible when there is something to choose. */
+/** Buttons are only visible when there is something to choose. */
 static void drawBar(const char *info, uint32_t color) {
-  drawText(32, PANEL_H - 31, 0, 13, color, info);
-
-  int x = PANEL_W - 20;
-  for (int i=OPTIONS-1; i>=0; i--) {
+  drawText(32, PANEL_H - 31, BUTTONS_X - 36, LINE, 13, color, info);
+  for (int i=0; i<OPTIONS; i++) {
     if (options[i].count < 2) continue;
-    const char *text = selected(i);
-    if (i == LANGUAGE && !strncmp(language->code, locale, 2)) text = language->name;
-
-    int width = i == THEME ? 30 : textWidth(13, text) + 16;
-    x -= width;
-    options[i].x = x;
-    options[i].width = width;
-    fillRect(x, PANEL_H - 36, width, 26, colors[FIELD]);
-
-    if (i == THEME) {
-      // Half-filled circle, drawn by hand as the character is missing in many fonts
-      fillArc(x + 15, PANEL_H - 23, 8, 2 * G_PI, colors[TEXT]);
-      fillArc(x + 15, PANEL_H - 23, 6.5, 2 * G_PI, colors[FIELD]);
-      fillArc(x + 15, PANEL_H - 23, 7, G_PI, colors[TEXT]);
-    } else drawText(x + 8, PANEL_H - 32, 0, 13, colors[TEXT], text);
-    x -= 6;
+    bool isTranslated = i == LANGUAGE && !strncmp(language->code, locale, 2);
+    int x = BUTTONS_X + i * BUTTON_W;
+    fillRect(x, PANEL_H - 36, BUTTON_W - 6, 26, colors[FIELD]);
+    drawText(x, PANEL_H - 32, BUTTON_W - 6, CENTERED, 13, colors[TEXT], isTranslated ? language->name : selected(i));
   }
 }
 
 /** The entry after the last user is the one to type another name. */
 static void drawUsers(void) {
   static const uint32_t avatars[] = {0x3d7eff, 0x2f9e6e, 0xc2571a, 0x8b5cf6, 0xc0396b, 0x0e8a9c};
-  drawText(32, 20, 0, 22, colors[TEXT], host);
+  drawText(32, 20, PANEL_W - 64, LINE, 22, colors[TEXT], host);
 
   for (int i=top; i<=userCount && i<top+ROWS; i++) {
     int y = ROW_TOP + (i - top) * ROW_H;
-    bool isUser = i < userCount;
-    const char *name = isUser ? users[i].fullName : language->other;
+    bool isUser = i < userCount, showLogin = isUser && strcmp(users[i].fullName, users[i].name);
     if (i == selection) fillRect(20, y, PANEL_W - 40, ROW_H - 2, colors[SELECTED]);
 
     // No pictures: it would mean decoding files chosen by users, before any login
     char initial[8] = "+";
-    if (isUser) g_utf8_strncpy(initial, name, 1);
-    fillArc(48, y + 22, 16, 2 * G_PI, isUser ? avatars[users[i].id % G_N_ELEMENTS(avatars)] : colors[TRACK]);
-    drawText(48 - textWidth(16, initial) / 2, y + 12, 0, 16, 0xffffff, initial);
+    if (isUser) g_utf8_strncpy(initial, users[i].fullName, 1);
+    setColor(isUser ? avatars[users[i].id % G_N_ELEMENTS(avatars)] : colors[TRACK]);
+    cairo_arc(cairo, 48, y + 22, 16, 0, 2 * G_PI);
+    cairo_fill(cairo);
+    drawText(32, y + 12, 32, CENTERED, 16, 0xffffff, initial);
 
-    bool showLogin = isUser && strcmp(name, users[i].name);
-    drawText(78, y + (showLogin ? 4 : 12), 0, 16, colors[TEXT], name);
-    if (showLogin) drawText(78, y + 25, 0, 12, colors[DIM], users[i].name);
+    drawText(78, y + (showLogin ? 4 : 12), PANEL_W - 110, LINE, 16, colors[TEXT],
+             isUser ? users[i].fullName : language->other);
+    if (showLogin) drawText(78, y + 25, PANEL_W - 110, LINE, 12, colors[DIM], users[i].name);
   }
 
   if (userCount >= ROWS) {
@@ -313,33 +237,18 @@ static void drawUsers(void) {
 }
 
 static void drawPrompt(void) {
-  static char title[256], masked[3 * sizeof prompt.text];
-  const char *text = prompt.text;
+  static char title[256], text[3 * sizeof prompt.text];
+  char *end = stpcpy(text, prompt.visible ? prompt.text : "");
+  for (int i=prompt.visible ? 0 : g_utf8_strlen(prompt.text, -1); i>0; i--) end = stpcpy(end, "•");
   snprintf(title, sizeof title, "%s%s%s", prompt.user, *prompt.user ? "@" : "", host);
+
   int y = 24;
-  y += drawText(32, y, PANEL_W - 64, 22, colors[TEXT], title) + 14;
-  y += drawText(32, y, PANEL_W - 64, 14, colors[DIM], prompt.label) + 6;
+  y += drawText(32, y, PANEL_W - 64, WRAP, 22, colors[TEXT], title).height + 14;
+  y += drawText(32, y, PANEL_W - 64, WRAP, 14, colors[DIM], prompt.label).height + 6;
   fillRect(28, y, PANEL_W - 56, 40, colors[FIELD]);
-
-  if (!prompt.visible) {
-    char *to = masked;
-    for (const char *c = text; *c; c++) {
-      if ((*c & 0xc0) != 0x80) to = mempcpy(to, "•", 3); // One per character, not per byte
-    }
-    *to = 0;
-    text = masked;
-  }
-
-  // Scroll to the end when the text is too long, to keep the cursor visible
-  int width = textWidth(17, text), x = 38 - MAX(0, width - (PANEL_W - 80));
-  cairo_save(cairo);
-  cairo_rectangle(cairo, 34, y, PANEL_W - 68, 40);
-  cairo_clip(cairo);
-  drawText(x, y + 9, 0, 17, colors[TEXT], text);
-  fillRect(x + width + 1, y + 9, 2, 22, colors[ACCENT]);
-  cairo_restore(cairo);
-
-  drawText(32, y + 52, PANEL_W - 64, 14, colors[WARN], prompt.info);
+  int width = drawText(38, y + 9, PANEL_W - 80, TYPED, 17, colors[TEXT], text).width;
+  fillRect(39 + width, y + 9, 2, 22, colors[ACCENT]);
+  drawText(32, y + 52, PANEL_W - 64, WRAP, 14, colors[WARN], prompt.info);
   drawBar(state == ASKING && (userCount || *prompt.user) ? language->back : "", colors[ACCENT]);
 }
 
@@ -347,7 +256,9 @@ static void draw(void) {
   fillRect(0, 0, PANEL_W, PANEL_H, colors[PANEL]);
   if (state == PICKING) drawUsers();
   else drawPrompt();
-  flushPanel();
+  cairo_surface_flush(cairo_get_target(cairo));
+  int x = (screen->width - PANEL_W) / 2, y = (screen->height - PANEL_H) / 2;
+  rfbMarkRectAsModified(screen, x, y, x + PANEL_W, y + PANEL_H);
 }
 
 // end region
@@ -405,7 +316,7 @@ static void say(const char *message) {
   draw();
 }
 
-void greeterManagerMessage(const struct message *message) {
+void greeterMessage(const struct message *message) {
   switch (message->type) {
     case MSG_ASK: {
       state = ASKING;
@@ -499,7 +410,7 @@ static void handlePicking(uint32_t key) {
 }
 
 static void handleAsking(uint32_t key) {
-  if (key == XKB_KEY_Escape || (!key && mouse.pressed & CLICK && isMouseInBar() && mouse.x < BACK_W)) {
+  if (key == XKB_KEY_Escape || (!key && mouse.pressed & CLICK && isMouseInBar() && mouse.x < BUTTONS_X)) {
     sendToManager(MSG_CANCEL, "", "");
     clearText();
     pickUser();
@@ -517,9 +428,8 @@ static void handleAsking(uint32_t key) {
     return;
   }
   if (*utf8 == '\b') {
-    // Go back to the first byte of the character
-    while (length > 0 && (prompt.text[--length] & 0xc0) == 0x80);
-    prompt.text[length] = 0;
+    char *last = g_utf8_find_prev_char(prompt.text, prompt.text + length);
+    if (last) *last = 0;
   } else if ((uint8_t)*utf8 >= ' ' && *utf8 != 127 && length + size < sizeof prompt.text) {
     memcpy(prompt.text + length, utf8, size + 1);
   }
@@ -538,35 +448,23 @@ static void handleInput(uint32_t key) {
   else if (key && early.count < (int)G_N_ELEMENTS(early.keys)) early.keys[early.count++] = key;
 }
 
-void greeterClientMessage(const uint8_t *message) {
+void greeterKey(uint32_t key) {
   mouse.pressed = 0;
-  switch (message[0]) {
-    case UPDATE_REQUEST:
-      flushPanel();
-      return;
+  handleInput(key);
+}
 
-    // Releases are ignored
-    case KEY_EVENT:
-      if (message[1]) handleInput(u32(message + 4));
-      return;
-    case QEMU_EVENT:
-      if (u16(message + 2)) handleInput(u32(message + 4));
-      return;
-
-    case POINTER_EVENT:
-      mouse.x = u16(message + 2) - (client.screenW - PANEL_W) / 2;
-      mouse.y = u16(message + 4) - (client.screenH - PANEL_H) / 2;
-      mouse.pressed = message[1] & ~mouse.buttons;
-      mouse.buttons = message[1];
-      handleInput(0);
-      return;
-  }
+void greeterPointer(int x, int y, int buttons) {
+  mouse.x = x - (screen->width - PANEL_W) / 2;
+  mouse.y = y - (screen->height - PANEL_H) / 2;
+  mouse.pressed = buttons & ~mouse.buttons;
+  mouse.buttons = buttons;
+  handleInput(0);
 }
 
 // end region
 
 void initGreeter(int channel) {
-  initScreen();
+  font = pango_font_description_from_string("sans-serif");
   manager = channel;
   gethostname(host, sizeof host - 1);
   loadOption(LAYOUT, "LAYOUTS");
@@ -588,7 +486,7 @@ void initGreeter(int channel) {
 
 void startGreeter(bool isIdle) {
   mouse.buttons = 0;
-  client.refresh = true;
+  initScreen();
   pickUser();
   if (isIdle) say(language->idle);
 }

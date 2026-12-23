@@ -18,14 +18,14 @@ It uses the desktop and the VNC server that are already installed, see [Desktops
                                                        manager (root): PAM, sessions
 ```
 
-- A Wayland session cannot be moved to another compositor, but the VNC socket doesn't belong to Wayland. So the frontend keeps it, and only changes what is behind.
-- Compression streams live as long as a VNC connection. When a session ends, the frontend completes the current image and asks the client to reset them, so the next session can start with new ones.
+- A Wayland session cannot be moved to another compositor, but the VNC connection doesn't belong to Wayland. So the frontend keeps it, and only changes what is behind.
+- The frontend is a VNC server for the client, and a VNC client for the session, both with [LibVNCServer](https://github.com/LibVNC/libvncserver). The login screen is drawn in the same image.
 - Sessions are opened with logind and survive to the client. Connect again to find your applications as you left them, or from two clients at the same time to share the screen.
 - On Wayland, if the VNC server crashes, it's restarted and the client doesn't notice it. On X11 it's also the display, so the session ends.
 
 ## Install
 
-Tested on Ubuntu 24.04 and 26.04, with wayvnc 0.7, 0.9 and 0.11-dev. There are packages for Debian and Ubuntu, Fedora, and Arch, but nobody tried the last two on a real system yet:
+Tested on Ubuntu 24.04 and 26.04, with wayvnc 0.7 and 0.9. There are packages for Debian and Ubuntu, Fedora, and Arch, but nobody tried the last two on a real system yet:
 
 ```sh
 sudo apt install ./wlvncd_*.deb
@@ -43,7 +43,7 @@ sudo systemctl enable --now wlvncd.socket
 <summary>From the sources</summary>
 
 ```sh
-sudo apt install gcc make pkg-config libpango1.0-dev libssl-dev libxkbcommon-dev libpam0g-dev \
+sudo apt install gcc make pkg-config libpango1.0-dev libvncserver-dev libxkbcommon-dev libpam0g-dev \
                  dbus openssl
 make
 sudo make install
@@ -64,11 +64,7 @@ vncviewer -SecurityTypes X509None -X509CA cert.pem server-name
 
 ### In a browser
 
-[noVNC](https://github.com/novnc/noVNC) works, with websockify on the same machine and an HTTPS reverse proxy in front of it:
-
-```sh
-websockify --web /usr/share/novnc 127.0.0.1:6080 127.0.0.1:5900
-```
+[noVNC](https://github.com/novnc/noVNC) can connect directly to the port 5900, with an address like `wss://server-name:5900`. Browsers only accept it if they trust the certificate, so use one that is valid for the name of the server. websockify is not needed.
 
 Connections from the machine itself don't need encryption, so an SSH tunnel also works with any client: `ssh -L 5900:127.0.0.1:5900 server-name`.
 
@@ -143,14 +139,13 @@ PAM rules are in `/etc/pam.d/wlvnc`. By default, they are the ones of a console 
 
 ## Limits
 
-- No sound and no file transfer: VNC has none of them. The clipboard is limited to 1 MB.
-- With a client that supports ZRLE but not Tight, the connection is closed at logout, because this compression cannot be reset. TigerVNC and noVNC are not concerned.
+- No sound and no file transfer: VNC has none of them. Characters outside of Latin-1, like €, cannot be pasted from noVNC, and need LibVNCServer 0.9.15 to be pasted in X11 desktops.
 - A client that disappears without closing its connection is only noticed after two minutes, or about a quarter of an hour if it was receiving an image.
 - Not tested with SELinux.
 
 ## Tests
 
-`make check` tests the network part with fake clients, sessions and accounts. No root needed. `FUZZ=5000 make check` to insist.
+`make check` tests everything but the root part, with fake clients, sessions and accounts. No root needed. `FUZZ=5000 make check` to insist.
 
 ## License
 

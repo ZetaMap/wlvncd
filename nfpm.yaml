@@ -30,12 +30,14 @@ scripts:
 # No desktop nor VNC server is required, as there are many of them. See "Desktops" in the README.
 overrides:
   deb:
-    depends: [libc6 (>= 2.38), libpam0g, libpam-systemd, libpangocairo-1.0-0, libssl3t64, libxkbcommon0, openssl, dbus]
+    depends: [libc6 (>= 2.38), libpam0g, libpam-systemd, libpangocairo-1.0-0, libvncserver1,
+              libvncclient1, libxkbcommon0, openssl, dbus]
     suggests: [wayvnc, labwc, wlr-randr, foot, tigervnc-standalone-server]
   rpm:
-    depends: ["libpam.so.0()(64bit)", "libpangocairo-1.0.so.0()(64bit)", "libssl.so.3()(64bit)",
-              "libxkbcommon.so.0()(64bit)", systemd-pam, /usr/bin/openssl, /usr/bin/dbus-run-session]
+    depends: ["libpam.so.0()(64bit)", "libpangocairo-1.0.so.0()(64bit)", "libvncserver.so.1()(64bit)",
+              "libvncclient.so.1()(64bit)", "libxkbcommon.so.0()(64bit)", systemd-pam, /usr/bin/openssl,
+              /usr/bin/dbus-run-session]
     suggests: [wayvnc, labwc, wlr-randr, foot, tigervnc-server]
   archlinux:
-    depends: [pam, systemd, pango, openssl, libxkbcommon, ttf-font, dbus]
+    depends: [pam, systemd, pango, libvncserver, openssl, libxkbcommon, ttf-font, dbus]
     suggests: [wayvnc, labwc, wlr-randr, foot, tigervnc]

@@ -531,7 +531,7 @@ int main(void) {
   }
   close(pair[1]);
 
-  loadCertificate();
+  initServer();
   dropPrivileges(user);
   prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
   serve(pair[0], !strncmp(address, "127.", 4) || !strcmp(address, "::1"));

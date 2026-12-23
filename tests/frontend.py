@@ -1,18 +1,127 @@
-"""Tests of the frontend, the part that talks to the network. Here, Python is the client, the manager and wayvnc."""
-import os, random, signal, socket, struct, subprocess, sys, threading, time, unittest
-from rfb import *
+"""Tests of the frontend, the part that talks to the network. Python plays the client, the manager and the session."""
+import os, random, signal, socket, struct, subprocess, sys, threading, time, unittest, zlib
 
 BINARY = os.path.abspath(sys.argv.pop(1))
 USER, READY, ASK, SAY, FAILED, SESSION, LOGIN, ANSWER, CANCEL, RESUME, LEAVE = range(11)
-FUZZ = int(os.environ.get("FUZZ", 200))
 MESSAGE = struct.Struct("@ii128s1024s32s32s??2x") # struct message
+FUZZ = int(os.environ.get("FUZZ", 200))
 SETTINGS = {"GEOM": "1280x720", "LOGIN_TIMEOUT": "2m",
             "LAYOUTS": "us fr", "LANGS": "en_US fr_FR", "THEMES": "dark light", "LANG": "C.UTF-8",
             "ASAN_OPTIONS": "detect_leaks=0", "PATH": os.environ["PATH"], "HOME": "/tmp"}
 
+RETURN, ESCAPE, UP, DOWN, F1, F2 = 0xff0d, 0xff1b, 0xff52, 0xff54, 0xffbe, 0xffbf
+RAW, DESKTOP_SIZE, KEY_CODES, CLIPBOARD = 0, -223, -258, -1063131698
+FORMAT = struct.pack(">BBBBHHHBBB3x", 32, 24, 0, 1, 255, 255, 255, 16, 8, 0)
+BACKGROUND = bytes.fromhex("1c1410") # Of the login screen, as BGR
+
+
+def receive(source, size):
+  data = bytearray()
+  while len(data) < size:
+    part = source.recv(size - len(data))
+    if not part: raise EOFError
+    data += part
+  return bytes(data)
+
+def setEncodings(*encodings): return struct.pack(">BxH%di" % len(encodings), 2, len(encodings), *encodings)
+
+
+class Client:
+  """Draws in `image`, and always asks for more. Protocols are up to the library, so the simplest one is enough."""
+  def __init__(self, sock):
+    self.socket, self.lock, self.changed = sock, threading.Lock(), threading.Condition()
+    self.error = self.clipboard = None
+    receive(sock, 12)
+    sock.sendall(b"RFB 003.008\n")
+    assert 1 in receive(sock, receive(sock, 1)[0])
+    sock.sendall(b"\1")
+    assert receive(sock, 4) == b"\0" * 4
+    sock.sendall(b"\1")
+    self.width, self.height = struct.unpack(">HH", receive(sock, 4))
+    receive(sock, struct.unpack(">16xI", receive(sock, 20))[0])
+    self.image = bytearray(self.width * self.height * 4)
+    self.send(b"\0" * 4 + FORMAT + setEncodings(RAW, DESKTOP_SIZE, KEY_CODES))
+    self.request(False)
+    threading.Thread(target=self.readAll, daemon=True).start()
+
+  def readAll(self):
+    try:
+      while True:
+        kind = receive(self.socket, 1)[0]
+        if kind == 0:
+          for _ in range(*struct.unpack(">xH", receive(self.socket, 3))): self.readRect()
+          self.request()
+        elif kind == 3:
+          size, = struct.unpack(">3xi", receive(self.socket, 7))
+          self.clipboard = receive(self.socket, abs(size))
+          if size < 0 and self.clipboard[0] == 0x10: self.clipboard = zlib.decompress(self.clipboard[4:])[4:]
+        else: assert kind == 2, "invalid message %d" % kind
+        with self.changed: self.changed.notify_all()
+    except (EOFError, OSError, AssertionError) as e:
+      with self.changed:
+        self.error = e
+        self.changed.notify_all()
+
+  def readRect(self):
+    x, y, width, height, encoding = struct.unpack(">HHHHi", receive(self.socket, 12))
+    if encoding == DESKTOP_SIZE: self.width, self.height, self.image = width, height, bytearray(width * height * 4)
+    else: assert encoding in (RAW, KEY_CODES), "invalid encoding %d" % encoding
+    if encoding != RAW: return
+    pixels = receive(self.socket, width * height * 4)
+    for row in range(height):
+      start = ((y + row) * self.width + x) * 4
+      self.image[start:start + width * 4] = pixels[row * width * 4:(row + 1) * width * 4]
+
+  def waitFor(self, condition):
+    with self.changed:
+      if not self.changed.wait_for(lambda: self.error or condition(), 10): raise TimeoutError
+      if self.error and not condition(): raise self.error
+
+  def waitColor(self, color): self.waitFor(lambda: self.image[:3] == color)
+  def waitLogin(self): self.waitColor(BACKGROUND)
+
+  def send(self, message):
+    with self.lock: self.socket.sendall(message)
+
+  def request(self, incremental=True): self.send(struct.pack(">BBHHHH", 3, incremental, 0, 0, self.width, self.height))
+
+  def key(self, *keys):
+    for key in keys: self.send(b"".join(struct.pack(">BBxxI", 4, down, key) for down in (1, 0)))
+
+  def type(self, text): self.key(*(ord(c) if ord(c) < 256 else 0x1000000 | ord(c) for c in text), RETURN)
+
+
+class Session:
+  """Plays the VNC server of a session."""
+  def __init__(self, sock, width=640, height=480):
+    self.socket, self.width, self.height = sock, width, height
+    sock.sendall(b"RFB 003.008\n")
+    receive(sock, 12)
+    sock.sendall(b"\1\1")
+    receive(sock, 1)
+    sock.sendall(b"\0" * 4)
+    receive(sock, 1)
+    sock.sendall(struct.pack(">HH", width, height) + FORMAT + struct.pack(">I", 4) + b"test")
+
+  def image(self, color):
+    header = struct.pack(">BxHHHHHi", 0, 1, 0, 0, self.width, self.height, RAW)
+    return header + (color + b"\0") * self.width * self.height
+
+  def input(self):
+    """@return the next message that is neither a setting nor an update request."""
+    while True:
+      kind = receive(self.socket, 1)
+      if kind == b"\0": receive(self.socket, 19)
+      elif kind == b"\2": receive(self.socket, 4 * struct.unpack(">xH", receive(self.socket, 3))[0])
+      elif kind == b"\3": receive(self.socket, 9)
+      elif kind == b"\6":
+        header = receive(self.socket, 7)
+        return kind + header + receive(self.socket, *struct.unpack(">3xI", header))
+      else: return kind + receive(self.socket, {4: 7, 5: 5, 255: 11}[kind[0]])
+
 
 class Frontend:
-  def __init__(self, users=("alice", "bob"), encodings=ALL, pixelFormat=None, handshake=True, **settings):
+  def __init__(self, users=("alice", "bob"), handshake=True, **settings):
     stdin, network = socket.socketpair()
     channel, self.manager = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     self.manager.settimeout(10)
@@ -26,7 +135,7 @@ class Frontend:
     self.errors, self.network = os.fdopen(read), network
     for i, name in enumerate(users): self.send(USER, name, name.capitalize(), value=1000 + i)
     self.send(READY)
-    if handshake: self.client = Client(network, encodings, pixelFormat)
+    if handshake: self.client = Client(network)
 
   def send(self, kind, name="", text="", value=0, layout="", language="", fd=None):
     data = MESSAGE.pack(kind, value, *(s.encode() for s in (name, text, layout, language)), False, False)
@@ -51,16 +160,6 @@ class Frontend:
     theirs.close()
     return Session(ours, **arguments)
 
-  def playUntilLogin(self, session, data):
-    """Sends this and ends the session, while the client reads everything until the login screen is back."""
-    session.mark()
-    self.client.waitFor(lambda x, *_: x == session.MARK)
-    session.socket.sendall(data)
-    session.socket.close()
-    self.expect(LEAVE) # Too short to be resumed
-    self.send(READY)
-    self.client.waitLogin()
-
   def stop(self):
     for s in self.network, self.manager:
       try: s.shutdown(socket.SHUT_RDWR) # Not only close(), a thread can still use it
@@ -73,19 +172,14 @@ class Frontend:
 class FrontendTest(unittest.TestCase):
   def start(self, *arguments, **settings):
     frontend = Frontend(*arguments, **settings)
-    def stop():
-      code, errors = frontend.stop()
-      self.assertNotIn("Sanitizer", errors)
-      self.assertNotIn("runtime error", errors)
-    self.addCleanup(stop)
+    self.addCleanup(self.stopClean, frontend)
     return frontend
 
   # region login
 
   def testLogin(self):
     f = self.start()
-    f.client.request(False)
-    self.assertEqual([r[4] for r in f.client.update()], [RRE, RAW])
+    f.client.waitLogin()
     f.client.key(DOWN, RETURN)
     self.assertEqual(f.expect(LOGIN)[0], "bob")
     f.send(ASK, "bob", "Password: ")
@@ -156,58 +250,43 @@ class FrontendTest(unittest.TestCase):
   def testMessageDuringWait(self):
     """PAM can block right after a message, like for a phone confirmation, so it must be displayed at once."""
     f = self.start()
-    f.client.request(False)
-    f.client.update()
+    f.client.waitLogin()
     f.client.key(RETURN)
     f.expect(LOGIN)
-    f.client.request()
-    f.client.update()
-    f.client.request()
-    time.sleep(.1)
+    time.sleep(.3)
+    before = bytes(f.client.image)
     f.send(SAY, text="Approve on your phone")
-    self.assertTrue(f.client.update())
-
-  def testPixelFormats(self):
-    for name, values in {"rgb565": (16, 16, 1, 1, 31, 63, 31, 11, 5, 0), "rgb332": (8, 8, 0, 1, 7, 7, 3, 0, 3, 6)}.items():
-      with self.subTest(name):
-        f = self.start(encodings=(RAW,), pixelFormat=struct.pack(">BBBBHHHBBB3x", *values))
-        f.client.request(False)
-        self.assertEqual([r[4] for r in f.client.update()], [RAW, RAW])
+    f.client.waitFor(lambda: f.client.image != before)
 
   # endregion
   # region session
 
   def testSameConnection(self):
-    """Many sessions one after the other. The client would fail to decompress if one stream wasn't reset."""
     f = self.start()
-    for i in range(6):
-      session = f.openSession(seed=i, width=640 + i * 50)
-      self.assertNotIn(RRE, session.encodings)
-      f.playUntilLogin(session, b"".join(session.update() for _ in range(30)))
-      self.assertEqual(f.client.width, 640 + i * 50)
-
-  def testTruncated(self):
-    """The session can die at any time, but the client must never see half of something."""
-    chooser = random.Random(42)
-    f = self.start()
-    for i in range(1000):
-      session = f.openSession(seed=i)
-      data = b"".join(session.update() for _ in range(3))
-      f.playUntilLogin(session, data[:chooser.randrange(len(data))])
+    for i in range(20):
+      session, color = f.openSession(width=640 + 8 * i), bytes((i, 200, 100))
+      session.socket.sendall(session.image(color))
+      f.client.waitColor(color)
+      self.assertEqual(f.client.width, session.width)
+      session.socket.sendall(session.image(color)[:i * 1000]) # It can die at any time
+      session.socket.close()
+      f.expect(LEAVE) # Too short to be resumed
+      f.send(READY)
+      f.client.waitLogin()
 
   def testResume(self):
     f = self.start()
     session = f.openSession()
-    time.sleep(3.1)
+    time.sleep(2.1)
     session.socket.close()
     f.expect(RESUME)
     f.client.key(RETURN) # Lost, but must not be taken by the login screen
     time.sleep(.1)
-    session = f.giveSession(seed=1)
+    session = f.giveSession()
     f.client.key(ord("a"))
-    self.assertEqual(session.receiveInput(8), struct.pack(">BBxxI", 4, 1, ord("a")))
+    self.assertEqual(session.input(), struct.pack(">BBxxI", 4, 1, ord("a")))
 
-    time.sleep(3.1)
+    time.sleep(2.1)
     session.socket.close()
     f.expect(RESUME)
     f.send(READY)
@@ -222,7 +301,7 @@ class FrontendTest(unittest.TestCase):
     def play():
       try:
         while True:
-          session.socket.sendall(session.update())
+          session.socket.sendall(session.image(os.urandom(3)))
           time.sleep(.01)
       except OSError: pass
     threading.Thread(target=play).start()
@@ -230,22 +309,40 @@ class FrontendTest(unittest.TestCase):
     self.assertTrue(3 <= time.time() - start < 5)
     f.send(READY)
     f.client.waitLogin()
-    # And with new streams
-    f.playUntilLogin(f.openSession(seed=1), b"")
 
-  def testClosedByManager(self):
-    """After a logout or too many tries. A reset instead of the end would be displayed as an error."""
+  def testInput(self):
     f = self.start()
     session = f.openSession()
-    session.socket.close()
+    # Announces the support of physical keys
+    session.socket.sendall(struct.pack(">BxHHHHHi", 0, 1, 0, 0, 0, 0, KEY_CODES) + session.image(b"abc"))
+    f.client.waitColor(b"abc")
+    for message in (struct.pack(">BBHH", 5, 1, 10, 20), struct.pack(">BxxxI", 6, 4) + b"text",
+                    struct.pack(">BBHII", 255, 0, 1, 97, 30), struct.pack(">BBxxI", 4, 0, 0xe9)):
+      f.client.send(message)
+      self.assertEqual(session.input(), message)
+    f.client.send(struct.pack(">BxxxI", 6, 2) + "é!".encode("latin1"))
+    self.assertEqual(session.input()[8:], b"\xe9!")
+    for text in "é!".encode("latin1"), "é!".encode(): # Both exist
+      session.socket.sendall(struct.pack(">BxxxI", 3, len(text)) + text)
+      f.client.waitFor(lambda: f.client.clipboard == b"\xe9!")
+      f.client.clipboard = None
+
+    # With a newer extension, made for UTF-8
+    f.client.send(setEncodings(RAW, CLIPBOARD))
+    f.client.waitFor(lambda: f.client.clipboard)
+    text, compressor = "5 €\r\né\0".encode(), zlib.compressobj()
+    text = compressor.compress(struct.pack(">I", len(text)) + text) + compressor.flush(zlib.Z_SYNC_FLUSH)
+    f.client.send(struct.pack(">Bxxxii", 6, -len(text) - 4, 0x10000001) + text)
+    self.assertEqual(session.input()[8:], b"5 ?\n\xe9")
+    session.socket.sendall(struct.pack(">BxxxI", 3, 5) + "5€!".encode())
+    f.client.waitFor(lambda: f.client.clipboard == "5€!\0".encode())
+
+  def testClosedByManager(self):
+    """After a logout with LOGOUT=close, or too many tries."""
+    f = self.start()
+    f.openSession().socket.close()
     f.expect(LEAVE)
     f.manager.shutdown(socket.SHUT_RDWR)
-    self.expectClosed(f)
-
-  def expectClosed(self, f):
-    with self.assertRaises(EOFError):
-      while True: f.client.update()
-    f.network.shutdown(socket.SHUT_RDWR)
     self.assertEqual(f.process.wait(3), 0)
 
   def testLoginTimeout(self):
@@ -257,36 +354,19 @@ class FrontendTest(unittest.TestCase):
         self.assertEqual(code, -signal.SIGALRM if isKilled else None)
         self.assertEqual("Invalid duration" in f.stop()[1], value in ("5", "1mn"))
 
-  def testInputDuringSession(self):
-    f = self.start()
-    session = f.openSession()
-    messages = [struct.pack(">BBHH", 5, 1, 10, 20), struct.pack(">BxxxI", 6, 4) + b"text", struct.pack(">BxxxI", 6, 9000) + b"x" * 9000,
-                struct.pack(">BBHII", 255, 0, 1, 97, 30), struct.pack(">BxHHBx", 251, 800, 600, 1) + b"\0" * 16]
-    for message in messages: f.client.send(message)
-    for message in messages: self.assertEqual(session.receiveInput(len(message)), message)
+  # endregion
+  # region security
 
   def testLargeClipboard(self):
     """Before the login, so it must not take memory."""
     f = self.start()
-    f.client.request(False)
     f.client.waitLogin()
-    f.client.send(struct.pack(">Bxxxi", 6, 200 << 20) + b"x" * (200 << 20))
+    try: f.client.send(struct.pack(">Bxxxi", 6, 200 << 20) + b"x" * (200 << 20))
+    except OSError: return # Closed, also good
     f.openSession()
     with open("/proc/%d/status" % f.process.pid) as status:
       peak = next(int(line.split()[1]) for line in status if line.startswith("VmHWM"))
     self.assertLess(peak, 150 << 10) # In KB, mostly because of the sanitizers
-
-  def testZrleOnly(self):
-    """Its compression cannot be reset, so the connection must be closed properly instead of being corrupted."""
-    f = self.start(encodings=(ZRLE, RRE, RAW, DESKTOP_SIZE))
-    session = f.openSession()
-    self.assertIn(ZRLE, session.encodings)
-    session.socket.sendall(session.update())
-    session.socket.close()
-    self.expectClosed(f)
-
-  # endregion
-  # region security
 
   def testFuzz(self):
     """Everything here can be sent by anyone, before any login."""
@@ -294,13 +374,20 @@ class FrontendTest(unittest.TestCase):
     number = lambda *values: chooser.choice(values + (chooser.randrange(65536),))
     def message():
       kind = chooser.choice((0, 2, 3, 3, 4, 4, 4, 4, 5, 5, 6, 251, 255, chooser.randrange(256)))
-      if kind == 0: return b"\0\0\0\0" + bytes([chooser.choice((8, 16, 32, 32, 24)), 24, chooser.randrange(3), 1]) + chooser.randbytes(12)
+      if kind == 0:
+        size, version = chooser.choice((8, 16, 32, 32, 24)), chooser.randrange(3)
+        return bytes([0, 0, 0, 0, size, 24, version, 1]) + chooser.randbytes(12)
       if kind == 2:
         count = chooser.choice((0, 1, 20, 256, 300))
-        return struct.pack(">BxH", 2, count) + b"".join(struct.pack(">i", chooser.choice(ALL + (ZRLE, chooser.randrange(-2**31, 2**31)))) for _ in range(count))
+        known = (*range(17), *range(-320, -200), CLIPBOARD)
+        return setEncodings(*(chooser.choice((*known, chooser.randrange(-2**31, 2**31))) for _ in range(count)))
       if kind == 3: return b"\3" + chooser.randbytes(9)
-      if kind == 4: return struct.pack(">BBxxI", 4, 1, chooser.choice((RETURN, ESCAPE, UP, DOWN, F1, F2, 0xff08, 0xffc0, 97, 0xe9, 0x1000000 | chooser.randrange(0x110000), chooser.randrange(2**32))))
-      if kind == 5: return struct.pack(">BBHH", 5, chooser.choice((0, 1, 8, 16, 255)), number(500, 640, 800), number(300, 360, 500))
+      if kind == 4:
+        keys = (RETURN, ESCAPE, UP, DOWN, F1, F2, 0xff08, 0xffc0, 97, 0xe9, 0x1000000 | chooser.randrange(0x110000))
+        return struct.pack(">BBxxI", 4, 1, chooser.choice((*keys, chooser.randrange(2**32))))
+      if kind == 5:
+        buttons = chooser.choice((0, 1, 8, 16, 255))
+        return struct.pack(">BBHH", 5, buttons, number(500, 640, 800), number(300, 360, 500))
       if kind == 6:
         size = chooser.choice((0, 5, 70000, -5))
         return struct.pack(">Bxxxi", 6, size) + b"x" * abs(size)
@@ -318,17 +405,17 @@ class FrontendTest(unittest.TestCase):
         self.stopClean(f)
 
   def testFuzzSession(self):
-    """The session belongs to the user, who can replace wayvnc by anything."""
+    """The session belongs to the user, who can replace the VNC server by anything."""
     chooser = random.Random(3)
     for i in range(FUZZ):
       with self.subTest(seed=i):
         f = Frontend(handshake=False)
-        f.network.sendall(b"RFB 003.008\n\1\1" + struct.pack(">BxH%di" % len(ALL), 2, len(ALL), *ALL) +
-                          struct.pack(">BBHHHH", 3, 0, 0, 0, 800, 600) + struct.pack(">BBxxI", 4, 1, RETURN))
+        f.network.sendall(b"RFB 003.008\n\1\1" + struct.pack(">BBHHHH", 3, 0, 0, 0, 800, 600) +
+                          struct.pack(">BBxxI", 4, 1, RETURN))
         threading.Thread(target=self.discard, args=(f.network,), daemon=True).start()
         f.expect(LOGIN)
-        session = f.giveSession(seed=i)
-        data = bytearray(b"".join(session.update() for _ in range(8)))
+        session = f.giveSession(width=16, height=16)
+        data = bytearray(session.image(b"abc") + b"\2" + struct.pack(">BxxxI", 3, 5) + b"hello" + session.image(b"def"))
         for _ in range(chooser.randrange(1, 9)):
           position = chooser.choice((chooser.randrange(16), chooser.randrange(len(data))))
           data[position] = chooser.choice((0, 1, 7, 0x7f, 0x80, 0xff, chooser.randrange(256)))

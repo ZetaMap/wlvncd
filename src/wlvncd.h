@@ -2,8 +2,8 @@
  * wlvncd, a VNC login manager for headless Wayland sessions.
  *
  * systemd starts one process per client, with the socket as standard input. It splits itself in two:
- * - the frontend, without privileges: network and encryption (client.c), login screen (greeter.c), and relay with the
- *   session (frontend.c).
+ * - the frontend, without privileges: login screen (greeter.c), and relay between the client and its session
+ *   (frontend.c). Protocol and encryption are done by LibVNCServer.
  * - the manager, as root: accounts, PAM and sessions (manager.c). It never reads anything from the network.
  *
  * The client keeps the same connection from the login screen to the session, and back after a logout. A Wayland session
@@ -15,6 +15,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+
+#include <rfb/rfb.h>
 
 
 // region common.c
@@ -60,51 +62,14 @@ void localeName(char *to, size_t size, const char *language);
 // end region
 // region frontend.c
 
+/** What the client sees: the login screen, or the session. */
+extern rfbScreenInfoPtr screen;
+
+/** Must be done before dropping the privileges. */
+void initServer(void);
+void setSize(int width, int height);
 /** Runs the frontend until the client leaves. The client is the standard input. */
 _Noreturn void serve(int manager, bool isLocal);
-
-// end region
-// region client.c
-
-enum { SET_FORMAT = 0, SET_ENCODINGS = 2, UPDATE_REQUEST, KEY_EVENT, POINTER_EVENT, CUT_TEXT };
-enum { SET_DESKTOP_SIZE = 251, QEMU_EVENT = 255 };
-enum { ENC_RAW = 0, ENC_COPY = 1, ENC_RRE = 2, ENC_TIGHT = 7, ENC_ZRLE = 16 };
-enum { ENC_DESKTOP_SIZE = -223, ENC_LAST_RECT = -224, ENC_CURSOR = -239, ENC_QEMU_KEY = -258,
-       ENC_EXT_DESKTOP_SIZE = -308 };
-enum { ENC_EXT_CLIPBOARD = -1063131698 };
-enum { SEC_NONE = 1, SEC_VENCRYPT = 19, SEC_X509_NONE = 260 };
-enum { MAX_ENCODINGS = 256 };
-
-/** Everything the client told us, because it must be repeated to the VNC server of each session. */
-extern struct client {
-  int screenW, screenH;
-  uint8_t format[20], encodings[4 + 4 * MAX_ENCODINGS];
-  bool rre, tight, zrle, resizable;
-  /** An update was requested, so we have the right to send one. `refresh` if everything is wanted. */
-  bool waiting, refresh;
-} client;
-
-struct buffer { uint8_t *data; size_t size, capacity; };
-/** @return where to write the new bytes. The previous content can be moved. */
-uint8_t *append(struct buffer *buffer, size_t size);
-
-int u16(const uint8_t *b);
-uint32_t u32(const uint8_t *b);
-uint8_t *putRect(uint8_t *to, int x, int y, int w, int h, int encoding);
-/** Converts a color to the pixel format asked by the client. */
-uint8_t *putPixel(uint8_t *to, uint32_t color);
-int pixelSize(void);
-
-void loadCertificate(void);
-void negotiate(bool isLocal);
-/** @return whether there is already received data, not visible by poll(). */
-bool isClientBuffered(void);
-/** Reads one message, and remembers what is useful in `client`. @return `NULL` if there is nothing for us yet. */
-const uint8_t *readClientMessage(size_t *size);
-/** Exits if the client is gone. */
-void writeClient(const void *from, size_t size);
-/** Tells to the client that this is not an error, then exits. */
-_Noreturn void closeClient(void);
 
 // end region
 // region greeter.c
@@ -115,7 +80,8 @@ enum { PANEL_W = 480, PANEL_H = 336 };
 void initGreeter(int channel);
 /** Shows the login screen, from the beginning. `isIdle` to explain why. */
 void startGreeter(bool isIdle);
-void greeterClientMessage(const uint8_t *message);
-void greeterManagerMessage(const struct message *message);
+void greeterMessage(const struct message *message);
+void greeterKey(uint32_t key);
+void greeterPointer(int x, int y, int buttons);
 
 // end region

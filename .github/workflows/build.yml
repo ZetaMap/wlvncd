@@ -20,18 +20,18 @@ jobs:
           - format: deb
             image: ubuntu:24.04
             prepare: >-
-              apt-get update && apt-get install -y gcc make pkg-config libpango1.0-dev libssl-dev libxkbcommon-dev
+              apt-get update && apt-get install -y gcc make pkg-config libpango1.0-dev libvncserver-dev libxkbcommon-dev
               libpam0g-dev python3 curl
             install: apt-get install -y ./build/*.deb
           - format: rpm
             image: fedora:latest
             prepare: >-
-              dnf install -y gcc make pkgconf-pkg-config pango-devel openssl-devel libxkbcommon-devel pam-devel
+              dnf install -y gcc make pkgconf-pkg-config pango-devel libvncserver-devel libxkbcommon-devel pam-devel
               libasan libubsan dejavu-sans-fonts python3 curl tar gzip
             install: dnf install -y ./build/*.rpm
           - format: archlinux
             image: archlinux:base-devel
-            prepare: pacman -Syu --noconfirm pango openssl libxkbcommon pam ttf-dejavu python curl
+            prepare: pacman -Syu --noconfirm pango libvncserver libxkbcommon pam ttf-dejavu python curl
             install: pacman -U --noconfirm ./build/*.pkg.tar.zst
 
     steps:
