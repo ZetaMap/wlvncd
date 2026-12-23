@@ -247,8 +247,12 @@ static bool readSession(void) {
 // end region
 // region main loop
 
+static void leave(int manager, bool canResume) {
+  sendMessage(manager, &(struct message){.type = canResume ? MSG_RESUME : MSG_LEAVE}, -1);
+}
+
 _Noreturn void serve(int manager, bool isLocal) {
-  int64_t started = 0, idleTimeout = 0; //ms
+  int64_t started = 0, resumeUntil = 0, idleTimeout = 0; //ms
   bool isIdle = false;
   int loginTimeout = MAX(0, duration("LOGIN_TIMEOUT", setting("LOGIN_TIMEOUT")));
   alarm(loginTimeout); // Kills the process if not logged in at time
@@ -281,7 +285,8 @@ _Noreturn void serve(int manager, bool isLocal) {
       alarm(loginTimeout);
       // Let a chance to find it back, except if it fails in loop
       bool canResume = !isIdle && now() - started > 2000;
-      sendMessage(manager, &(struct message){.type = canResume ? MSG_RESUME : MSG_LEAVE}, -1);
+      if (canResume) resumeUntil = now() + 1000;
+      leave(manager, canResume);
     }
 
     if (sources[0].revents) {
@@ -293,8 +298,10 @@ _Noreturn void serve(int manager, bool isLocal) {
       }
       if (message.type == MSG_SESSION && fd >= 0) {
         isLeaving = !openSession(fd);
-        if (isLeaving) sendMessage(manager, &(struct message){.type = MSG_LEAVE}, -1);
-        else {
+        if (isLeaving) {
+          usleep(20000); // A VNC server that stops can still accept connections for a short time
+          leave(manager, now() < resumeUntil);
+        } else {
           alarm(0);
           idleTimeout = message.value * 1000LL;
           started = lastInput = now();

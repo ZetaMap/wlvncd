@@ -160,6 +160,12 @@ class Frontend:
     theirs.close()
     return Session(ours, **arguments)
 
+  def giveClosedSession(self):
+    ours, theirs = socket.socketpair()
+    ours.close()
+    self.send(SESSION, fd=theirs.fileno())
+    theirs.close()
+
   def stop(self):
     for s in self.network, self.manager:
       try: s.shutdown(socket.SHUT_RDWR) # Not only close(), a thread can still use it
@@ -282,6 +288,8 @@ class FrontendTest(unittest.TestCase):
     f.expect(RESUME)
     f.client.key(RETURN) # Lost, but must not be taken by the login screen
     time.sleep(.1)
+    f.giveClosedSession()
+    f.expect(RESUME)
     session = f.giveSession()
     f.client.key(ord("a"))
     self.assertEqual(session.input(), struct.pack(">BBxxI", 4, 1, ord("a")))
@@ -289,6 +297,9 @@ class FrontendTest(unittest.TestCase):
     time.sleep(2.1)
     session.socket.close()
     f.expect(RESUME)
+    time.sleep(1)
+    f.giveClosedSession()
+    f.expect(LEAVE)
     f.send(READY)
     f.client.waitLogin()
 
