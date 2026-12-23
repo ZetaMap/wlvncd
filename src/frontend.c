@@ -244,8 +244,10 @@ static bool openSession(int socket) {
     session->width = session->updateRect.w = session->si.framebufferWidth;
     session->height = session->updateRect.h = session->si.framebufferHeight;
     session->updateRect.x = session->updateRect.y = 0;
+    // GNOME creates its keyboard on the first key, which is lost. So send one that does nothing.
     if (onSize(session) && SetFormatAndEncodings(session) &&
-        SendFramebufferUpdateRequest(session, 0, 0, session->width, session->height, FALSE)) return true;
+        SendFramebufferUpdateRequest(session, 0, 0, session->width, session->height, FALSE) &&
+        SendKeyEvent(session, XK_Shift_L, TRUE) && SendKeyEvent(session, XK_Shift_L, FALSE)) return true;
   }
   closeSession();
   return false;

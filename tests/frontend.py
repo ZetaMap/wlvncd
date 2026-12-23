@@ -9,7 +9,7 @@ SETTINGS = {"GEOM": "1280x720", "LOGIN_TIMEOUT": "2m",
             "LAYOUTS": "us fr", "LANGS": "en_US fr_FR", "THEMES": "dark light", "LANG": "C.UTF-8",
             "ASAN_OPTIONS": "detect_leaks=0", "PATH": os.environ["PATH"], "HOME": "/tmp"}
 
-RETURN, ESCAPE, UP, DOWN, F1, F2 = 0xff0d, 0xff1b, 0xff52, 0xff54, 0xffbe, 0xffbf
+RETURN, ESCAPE, UP, DOWN, F1, F2, SHIFT = 0xff0d, 0xff1b, 0xff52, 0xff54, 0xffbe, 0xffbf, 0xffe1
 RAW, DESKTOP_SIZE, KEY_CODES, CLIPBOARD = 0, -223, -258, -1063131698
 FORMAT = struct.pack(">BBBBHHHBBB3x", 32, 24, 0, 1, 255, 255, 255, 16, 8, 0)
 BACKGROUND = bytes.fromhex("1c1410") # Of the login screen, as BGR
@@ -119,7 +119,9 @@ class Session:
       elif kind == b"\6":
         header = receive(self.socket, 7)
         return kind + header + receive(self.socket, *struct.unpack(">3xI", header))
-      else: return kind + receive(self.socket, {4: 7, 5: 5, 255: 11}[kind[0]])
+      else:
+        message = kind + receive(self.socket, {4: 7, 5: 5, 255: 11}[kind[0]])
+        if message[-4:] != struct.pack(">I", SHIFT): return message # Sent at the start, for GNOME
 
 
 class Frontend:

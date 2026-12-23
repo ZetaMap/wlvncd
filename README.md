@@ -6,7 +6,7 @@ A login screen for headless Linux machines, over VNC, with Wayland and X11 deskt
 
 Made for shared machines accessed remotely, like computer labs: one port for everyone, one session per user, and accounts from anything supported by PAM (local, LDAP, Active Directory, Kerberos, one-time codes...).
 
-It uses the desktop and the VNC server that are already installed, see [Desktops](#desktops). GNOME and KDE need their X11 session for now.
+It uses the desktop and the VNC server that are already installed, see [Desktops](#desktops). KDE needs its X11 session for now, and GNOME on Wayland is experimental.
 
 ## How it works
 
@@ -77,6 +77,7 @@ There are many of them, so none is installed with wlvncd. It looks for what is t
 | labwc, sway | [wayvnc](https://github.com/any1/wayvnc), and wlr-randr for the screen size | Used first if installed |
 | XFCE, MATE, Cinnamon, KDE before 6.8, and GNOME before 49 | Xvnc, from [TigerVNC](https://tigervnc.org) | On X11. The most compatible, also with old distributions |
 | XFCE 4.20 on Wayland | wayvnc, wlr-randr and labwc | With `SESSION=xfce-wayland` |
+| GNOME on Wayland | w0vncserver, from TigerVNC 1.16 | With `SESSION=gnome`, see [below](#gnome) |
 | Others on X11 | Xvnc | Should work, not tested |
 
 For example, one of these on Debian and Ubuntu:
@@ -91,6 +92,14 @@ sudo apt install xfce4 tigervnc-standalone-server
 `VNC` replaces wayvnc by another server for Wayland, as long as it can listen on a unix socket without password. Tested with the `w0vncserver` of TigerVNC 1.16.
 
 A VNC server that is already running cannot be used: it only shows the screen of who started it, and wlvncd needs one for each user.
+
+### GNOME
+
+Tested with GNOME 50. It's a complete session, but without any physical screen.
+
+- TigerVNC 1.16.2 crashes in about one login out of eight, which goes back to the login screen. [This patch](docs/tigervnc-gnome.patch) fixes it.
+- GNOME asks before sharing the screen, but nobody can see the question before being connected. So the answer is saved in advance for `w0vncserver`, for the user who logs in. `w0vncserver-forget` removes it.
+- Users can only have one GNOME session, so not on the machine itself at the same time. The screen size is always `GEOM`.
 
 ## Configuration
 

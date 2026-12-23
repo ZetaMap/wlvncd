@@ -1,0 +1,14 @@
+--- a/unix/w0vncserver/pipewire/PipeWirePixelBuffer.cxx
++++ b/unix/w0vncserver/pipewire/PipeWirePixelBuffer.cxx
+@@ -129,8 +129,9 @@
+   // Detect dropped frames. We can't rely on the damage events we've
+   // gotten and have to mark the entire frame as damaged
+   // https://bugs.kde.org/show_bug.cgi?id=510561
+-  frameDropped = (header->seq != lastSequence + 1);
+-  lastSequence = header->seq;
++  frameDropped = !header || header->seq != lastSequence + 1;
++  if (header)
++    lastSequence = header->seq;
+ 
+   region = frameDropped ? getRect() : accumulatedDamage;
+ 

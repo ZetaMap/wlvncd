@@ -23,6 +23,8 @@ findDesktop() {
   return 1
 }
 
+isGnome() { case $kind:$desktop in wayland*gnome-session*) ;; *) return 1;; esac; }
+
 findAnyDesktop() {
   if [ -z "$SESSION" ]; then
     if [ "$VNC" ]; then
@@ -34,6 +36,11 @@ findAnyDesktop() {
   fi
   # Many desktops have both. X11 first, because Xvnc works with all of them.
   has Xvnc && findDesktop xsessions "$SESSION" && return
+  if has w0vncserver && findDesktop wayland-sessions "$SESSION" && isGnome; then
+    # The only one that works with it
+    VNC='w0vncserver -rfbunixpath "$SOCKET" -rfbport -1 -SecurityTypes None -AlwaysShared -RememberDisplayChoice=Always'
+    return
+  fi
   [ "$VNC" ] || return
   findDesktop wayland-sessions "$SESSION" && return
   # Not a name, so the command of a compositor
@@ -58,11 +65,39 @@ runX11() {
   kill $!
 }
 
+# Its compositor is a service of systemd. This only lasts until the logout.
+hideGnome() {
+  service="$XDG_RUNTIME_DIR/systemd/user/org.gnome.Shell@.service.d"
+  mkdir -p "$service"
+  printf '[Service]\nExecStart=\nExecStart=gnome-shell --mode=%%i --headless --virtual-monitor %s\n' "$GEOM" \
+    >"$service/wlvncd.conf"
+  systemctl --user daemon-reload
+}
+
+# GNOME asks before sharing the screen, but nobody can see the question yet. The login was the answer, so save it like
+# if it was given to w0vncserver.
+shareGnome() {
+  [ -z "$XKB_DEFAULT_LAYOUT" ] || gsettings set org.gnome.desktop.input-sources sources \
+    "[('xkb', '$XKB_DEFAULT_LAYOUT${XKB_DEFAULT_VARIANT:++$XKB_DEFAULT_VARIANT}')]"
+  # Refused until GNOME is ready. D-Bus can also start them, but not right after another session.
+  until systemctl --user start xdg-desktop-portal-gnome xdg-desktop-portal 2>/dev/null; do sleep .05; done
+  name=org.gnome.Mutter.DisplayConfig
+  monitor=$(gdbus call -e -d $name -o /org/gnome/Mutter/DisplayConfig -m $name.GetCurrentState)
+  monitor=$(echo "$monitor" | sed "s/^[^']*'[^']*', '\([^']*\)', '\([^']*\)', '\([^']*\)'.*/\1:\2:\3/")
+  state="${XDG_STATE_HOME:-$HOME/.local/state}/tigervnc" name=org.freedesktop.impl.portal.PermissionStore
+  mkdir -p "$state"
+  [ -s "$state/restoretoken" ] || printf %s "$(cat /proc/sys/kernel/random/uuid)" >"$state/restoretoken"
+  gdbus call -e -d $name -o /org/freedesktop/impl/portal/PermissionStore -m $name.Set remote-desktop true \
+    "$(cat "$state/restoretoken")" "{'': ['yes']}" \
+    "<('GNOME', uint32 1, <(int64 0, int64 0, uint32 3, true, [(uint32 0, uint32 1, <'$monitor'>)])>)>" >/dev/null
+}
+
 runWayland() {
   export WLR_BACKENDS=headless XDG_SESSION_TYPE=wayland
   readLayout
   touch "$dir/start"
   WAYLAND_DISPLAY=
+  ! isGnome || hideGnome
   eval "$desktop &"
   compositor=$!
   isAlive() { kill -0 $compositor 2>/dev/null; }
@@ -73,7 +108,7 @@ runWayland() {
   done
   export WAYLAND_DISPLAY
 
-  if has wlr-randr; then
+  if has wlr-randr && ! isGnome; then
     until wlr-randr >/dev/null 2>&1; do isAlive || exit 1; sleep .05; done
     wlr-randr --output HEADLESS-1 --custom-mode "$GEOM"
   fi
@@ -81,13 +116,13 @@ runWayland() {
   while isAlive; do
     rm -f "$SOCKET" "$SOCKET.ctl" # wayvnc refuses to start if a crash left them
     readLayout
-    (eval "exec $VNC") &
+    (! isGnome || shareGnome; eval "exec $VNC") &
     echo $! >"$dir/pid"
     wait $!
     sleep .2
   done &
   wait $compositor
-  kill "$(cat "$dir/pid")" # Some don't notice it
+  kill -9 "$(cat "$dir/pid")" # Some don't notice it, or wait for the compositor
 }
 
 case $1 in
@@ -125,5 +160,9 @@ GEOM=${GEOM:-1920x1080}
 export GEOM VNC desktop kind
 names=$(sed -n 's/^DesktopNames=//p' "$file" 2>/dev/null | head -n1 | tr ';' ':')
 [ -z "$names" ] || export XDG_CURRENT_DESKTOP="${names%:}"
+if isGnome; then # Already limited to one session by user
+  export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+  exec "$0" run
+fi
 # Private D-Bus, to not open applications in another session of the same user
 exec dbus-run-session -- "$0" run
