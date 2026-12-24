@@ -21,13 +21,15 @@ contents:
   - {src: data/wlvnc.pam, dst: /etc/pam.d/wlvnc, type: config|noreplace}
   - {src: data/conf, dst: /etc/wlvnc/conf, type: config|noreplace}
   - {src: README.md, dst: /usr/share/doc/wlvncd/README.md}
+  - {src: docs/configuration.md, dst: /usr/share/doc/wlvncd/docs/configuration.md}
+  - {src: docs/desktops.md, dst: /usr/share/doc/wlvncd/docs/desktops.md}
   - {src: LICENSE, dst: /usr/share/doc/wlvncd/copyright}
 
 scripts:
-  postinstall: data/postinstall.sh
-  preremove: data/preremove.sh
+  postinstall: packaging/postinstall.sh
+  preremove: packaging/preremove.sh
 
-# No desktop nor VNC server is required, as there are many of them. See "Desktops" in the README.
+# No desktop nor VNC server is required, as there are many of them. See docs/desktops.md.
 overrides:
   deb:
     depends: ["libc6 (>= ${LIBC})", libpam0g, libpam-systemd, libpangocairo-1.0-0, libvncserver1,

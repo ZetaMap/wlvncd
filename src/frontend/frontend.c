@@ -14,7 +14,7 @@
 #include <glib.h>
 #include <rfb/rfbclient.h>
 
-#include "wlvncd.h"
+#include "frontend.h"
 
 /** Pixels are the same as for Cairo and most compositors, to not have to convert them. */
 enum { RED_SHIFT = 16, GREEN_SHIFT = 8, BLUE_SHIFT = 0 };

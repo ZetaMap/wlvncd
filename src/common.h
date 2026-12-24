@@ -1,25 +1,8 @@
-/**
- * wlvncd, a VNC login manager for headless Wayland sessions.
- *
- * systemd starts one process per client, with the socket as standard input. It splits itself in two:
- * - the frontend, without privileges: login screen (greeter.c), and relay between the client and its session
- *   (frontend.c). Protocol and encryption are done by LibVNCServer.
- * - the manager, as root: accounts, PAM and sessions (manager.c). It never reads anything from the network.
- *
- * The client keeps the same connection from the login screen to the session, and back after a logout. A Wayland session
- * cannot be handed over to another compositor, but the VNC socket doesn't belong to Wayland, so we only change what is
- * behind.
- */
-
 #pragma once
 #include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
-
-#include <rfb/rfb.h>
 
 
-// region common.c
+// region messages
 
 /** What is exchanged between the two processes. */
 enum {
@@ -50,6 +33,9 @@ void sendMessage(int channel, const struct message *message, int fd);
 /** @return `false` if the other process is gone. `fd` can be `NULL` if nothing is expected. */
 bool receiveMessage(int channel, struct message *message, int *fd);
 
+// end region
+// region settings
+
 /** @return the value of a setting, or `NULL` if missing or disabled. */
 char *setting(const char *name);
 /** @return the values separated by spaces, empty if missing or disabled. */
@@ -60,30 +46,5 @@ int duration(const char *name, const char *value);
 bool isChoice(const char *name, const char *value);
 /** Languages can be given without encoding. */
 char *localeName(const char *language);
-
-// end region
-// region frontend.c
-
-/** What the client sees: the login screen, or the session. */
-extern rfbScreenInfoPtr screen;
-
-/** Must be done before dropping the privileges. */
-void initServer(void);
-void setSize(int width, int height);
-/** Runs the frontend until the client leaves. The client is the standard input. */
-_Noreturn void serve(int manager, bool isLocal);
-
-// end region
-// region greeter.c
-
-/** Size of the login screen. */
-enum { PANEL_W = 480, PANEL_H = 336 };
-
-void initGreeter(int channel);
-/** Shows the login screen, from the beginning. `isIdle` to explain why. */
-void startGreeter(bool isIdle);
-void greeterMessage(const struct message *message);
-void greeterKey(uint32_t key);
-void greeterPointer(int x, int y, int buttons);
 
 // end region

@@ -7,8 +7,10 @@
 
 #include <glib.h>
 
-#include "wlvncd.h"
+#include "common.h"
 
+
+// region messages
 
 void sendMessage(int channel, const struct message *message, int fd) {
   char ancillary[CMSG_SPACE(sizeof fd)] = {0};
@@ -44,6 +46,9 @@ bool receiveMessage(int channel, struct message *message, int *fd) {
   if (header && header->cmsg_type == SCM_RIGHTS) memcpy(fd, CMSG_DATA(header), sizeof *fd);
   return true;
 }
+
+// end region
+// region settings
 
 static bool isOff(const char *value) {
   return !value || !*value || !strcasecmp(value, "none") || !strcasecmp(value, "off");
@@ -84,3 +89,5 @@ bool isChoice(const char *name, const char *value) {
 char *localeName(const char *language) {
   return g_strconcat(language, strchr(language, '.') ? NULL : ".UTF-8", NULL);
 }
+
+// end region

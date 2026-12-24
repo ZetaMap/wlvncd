@@ -9,8 +9,8 @@ override CPPFLAGS += -DPREFIX='"$(PREFIX)"' -Isrc $(shell pkg-config --cflags $(
   $(shell pkg-config --atleast-version=0.9.15 libvncclient && echo -DHAS_UTF8_CLIPBOARD)
 override LDLIBS += $(shell pkg-config --libs $(LIBS)) -lpam
 
-SOURCES := $(wildcard src/*.c)
-FILES := $(SOURCES) src/wlvncd.h Makefile
+SOURCES := $(wildcard src/*.c src/*/*.c)
+FILES := $(SOURCES) $(wildcard src/*.h src/*/*.h) Makefile
 
 all: build/wlvncd build/wlvncd@.service
 
@@ -33,15 +33,20 @@ install: all
 # Need https://nfpm.goreleaser.com, and to be run on the target distribution as the program is built for its libraries
 deb rpm archlinux:
 	$(MAKE) -B all PREFIX=/usr LDFLAGS=-s
-	VERSION=$(VERSION) ARCH=$(ARCH) LIBC=$(lastword $(shell getconf GNU_LIBC_VERSION)) nfpm package -p $@ -t build
+	VERSION=$(VERSION) ARCH=$(ARCH) LIBC=$(lastword $(shell getconf GNU_LIBC_VERSION)) \
+		nfpm package -f packaging/nfpm.yaml -p $@ -t build
 
 # The frontend alone, with sanitizers. Python plays the client, the manager and wayvnc, so neither root nor systemd is
 # needed.
 build/frontend-test: $(FILES) | build
-	printf '#include "wlvncd.h"\nint main(void) { initServer(); serve(3, true); }' | $(CC) $(CPPFLAGS) $(CFLAGS) \
-		-fsanitize=address,undefined -fno-sanitize-recover=all $(filter-out src/manager.c, $(SOURCES)) -xc - -o $@ $(LDLIBS)
+	printf '#include "frontend/frontend.h"\nint main(void) { initServer(); serve(3, true); }' | \
+		$(CC) $(CPPFLAGS) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all \
+		src/common.c $(wildcard src/frontend/*.c) -xc - -o $@ $(LDLIBS)
 
 check: all build/frontend-test
 	python3 -B tests/frontend.py build/frontend-test
 
-.PHONY: all install check deb rpm archlinux
+clean:
+	$(RM) -r build
+
+.PHONY: all install check clean deb rpm archlinux

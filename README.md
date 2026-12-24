@@ -70,64 +70,18 @@ Connections from the machine itself don't need encryption, so an SSH tunnel also
 
 ## Desktops
 
-There are many of them, so none is installed with wlvncd. It looks for what is there when a user logs in:
-
-| Desktop | VNC server | |
-|---|---|---|
-| labwc, sway | [wayvnc](https://github.com/any1/wayvnc), and wlr-randr for the screen size | Used first if installed |
-| XFCE, MATE, Cinnamon, KDE before 6.8, and GNOME before 49 | Xvnc, from [TigerVNC](https://tigervnc.org) | On X11. The most compatible, also with old distributions |
-| XFCE 4.20 on Wayland | wayvnc, wlr-randr and labwc | With `SESSION=xfce-wayland` |
-| Others on X11 | Xvnc | Should work, not tested |
-
-For example, one of these on Debian and Ubuntu:
+There are many of them, so none is installed with wlvncd. It looks for what is there when a user logs in: labwc and sway on Wayland, or XFCE, MATE, Cinnamon, KDE and GNOME on X11. They also need a VNC server, wayvnc or the one of TigerVNC. For example, one of these on Debian and Ubuntu:
 
 ```sh
 sudo apt install labwc wayvnc wlr-randr foot
 sudo apt install xfce4 tigervnc-standalone-server
 ```
 
-`SESSION` selects a desktop when there are several. It's the name of a file in `/usr/share/xsessions` or `/usr/share/wayland-sessions`, as for other login managers, or the command of a wlroots compositor. If a desktop has both, X11 is used when Xvnc is installed.
-
-`VNC` replaces wayvnc by another server for Wayland, as long as it can listen on a unix socket without password. Tested with the `w0vncserver` of TigerVNC 1.16.
-
-A VNC server that is already running cannot be used: it only shows the screen of who started it, and wlvncd needs one for each user.
+[docs/desktops.md](docs/desktops.md) has the full list, and how to choose when there are several.
 
 ## Configuration
 
-`/etc/wlvnc/conf`, applied to new connections. Everything can be disabled with `none` or `off`.
-
-| Name | Example | |
-|---|---|---|
-| `GEOM` | `1920x1080` | Screen size |
-| `SESSION` | `xfce` | Desktop to run, instead of the first that is found |
-| `VNC` | `w0vncserver ...` | Command to run instead of wayvnc |
-| `USERS` | `"auto alice"` | Accounts to list: names, and/or `auto` for local ones and those who already logged in. Other names can still be typed |
-| `LAYOUTS` | `"fr us fr:bepo"` | Keyboard layouts to choose from (F1) |
-| `LANGS` | `"fr_FR en_US"` | Languages to choose from (F2) |
-| `THEMES` | `"dark light"` | Themes to choose from (F3), can be custom colors |
-| `LOGIN_TIMEOUT` | `2m` | Time to log in, also when the login screen comes back after a session |
-| `LOGOUT` | `login`, `close` | Show the login screen again after a logout, or end the connection |
-| `IDLE_TIMEOUT` | `30m` | Leave the session after some time without keyboard or mouse. It stays open |
-| `DISCONNECTED_TIMEOUT` | `12h` | Close the session and its applications after some time without any client. `0` to do it at once |
-
-Durations are in `s`, `m`, `h` or `d`. The last three can have exceptions for users and groups, and the last one that matches is used. For a computer lab, where a session left open on a machine is closed after half a day, except for teachers:
-
-```sh
-IDLE_TIMEOUT="30m @teachers:2h"
-DISCONNECTED_TIMEOUT="12h @teachers:off"
-```
-
-By default, sessions are never left or closed by themselves. `DISCONNECTED_TIMEOUT` only applies to sessions started after changing it. When one is closed, unsaved work is lost, as with a logout. Programs started in the background can survive to it, set `KillUserProcesses=yes` in `/etc/systemd/logind.conf` to avoid that.
-
-Users can have a `~/.config/wlvnc`, which is a shell script:
-
-```sh
-SESSION=sway
-GEOM=1280x720
-LAYOUT=fr:bepo       # Only if LAYOUTS is disabled
-```
-
-PAM rules are in `/etc/pam.d/wlvnc`. By default, they are the ones of a console login, without system accounts like root.
+Everything is in `/etc/wlvnc/conf`: screen size, desktop, accounts to list, keyboard layouts, languages, themes, and when to close sessions. PAM rules are in `/etc/pam.d/wlvnc`. See [docs/configuration.md](docs/configuration.md).
 
 ## Security
 
@@ -143,7 +97,15 @@ PAM rules are in `/etc/pam.d/wlvnc`. By default, they are the ones of a console 
 - A client that disappears without closing its connection is only noticed after two minutes, or about a quarter of an hour if it was receiving an image.
 - Not tested with SELinux.
 
-## Tests
+## Sources
+
+| | |
+|---|---|
+| `src/frontend` | What talks to the network, without privileges: VNC, login screen, and its drawing |
+| `src/manager` | What runs as root: accounts, PAM and sessions |
+| `src/common.c` | Messages between them, and settings |
+| `data` | Installed files, like `wlvnc-session` that starts the desktop |
+| `packaging` | Description and scripts of the packages |
 
 `make check` tests everything but the root part, with fake clients, sessions and accounts. No root needed. `FUZZ=5000 make check` to insist.
 
