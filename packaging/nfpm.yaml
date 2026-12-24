@@ -3,7 +3,7 @@ name: wlvncd
 version: ${VERSION}
 arch: ${ARCH}
 section: net
-maintainer: wlvncd <wlvncd@localhost> # TODO
+maintainer: &maintainer ZetaMap <contact@zetamap.fr>
 description: |
   Login screen for headless Wayland and X11 sessions over VNC
   Connect with a VNC client, log in with any account known by PAM, and the desktop
@@ -11,6 +11,8 @@ description: |
 license: GPL-3.0-only
 rpm:
   compression: zstd
+archlinux:
+  packager: *maintainer
 
 contents:
   - {src: build/wlvncd, dst: /usr/libexec/wlvncd}
